@@ -15,9 +15,17 @@
 //! - [`handle`]: names for what the long-lived side holds. Allocated
 //!   counting up, never reused; meaningful within one [`hello::Hello::epoch`].
 //! - [`region`]: large payloads by shared memory. The writer makes one
-//!   sealed memfd, passes it once, and names payloads by offset and length;
-//!   the reader copies a payload out and acknowledges it, which frees it.
+//!   sealed memfd (on macOS a shared memory object), passes it once, and
+//!   names payloads by offset and length; the reader copies a payload out
+//!   and acknowledges it, which frees it.
 //! - [`channel`]: records over a unix socket, with descriptors beside them.
+//! - [`surface`]: the `surface-frames` class, pictures a peer paints for a
+//!   Romacs surface.
+//!
+//! The last two need descriptors and sealed memory, and are there on Unix
+//! alone; what a record says of a region ([`Span`]) is there everywhere. On
+//! Windows `pipe` is where two processes meet: a named pipe found through a
+//! file, which carries the agents' lines; no records go over it yet.
 //!
 //! # Adding to the protocol
 //!
@@ -28,18 +36,28 @@
 //!   hash every peer checks first. Such peers refuse each other whole, so
 //!   this is the change to avoid.
 
+#[cfg(unix)]
 pub mod channel;
 pub mod flat;
 pub mod handle;
 pub mod hello;
+#[cfg(windows)]
+pub mod pipe;
 pub mod record;
+#[cfg_attr(windows, path = "region_windows.rs")]
 pub mod region;
+pub mod surface;
+#[cfg(unix)]
+mod sys;
 
 pub use flat::{Reader, Writer};
 pub use handle::{Handle, HandleAllocator};
 pub use hello::{Agreement, ClassRange, Hello};
 pub use record::{Decoder, Record};
+#[cfg(unix)]
 pub use region::{RegionReader, RegionWriter, Span};
+#[cfg(windows)]
+pub use region::Span;
 
 /// What a peer's bytes can get wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]

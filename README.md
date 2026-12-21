@@ -35,6 +35,27 @@ that Windows does not have yet is marked **TBD**.
   `PATH` or the current directory; Lisp's foreign-call tests have not been run
   on Windows yet.
 
+## Where it stands (21 December 2026)
+
+`windows/master` carries the port, on upstream's v0.3.0, built with the
+hybrid C runtime: Microsoft's compiler runtime inside the programs, the
+Universal CRT Windows's own.  Since the first preview:
+
+- **Terminals.**  `M-x romacs-term`, the agents' terminals and terminals on
+  remote machines run on Windows's own pseudoconsole (ConPTY), with
+  upstream's helper, protocol and drawing.  The shell is the user's command
+  prompt (`ComSpec`) unless `romacs-term-shell` names another.  TBD:
+  terminals that outlive the editor, which on Linux `romacs-keeper` keeps.
+- **Remote files.**  `/ssh:` through Windows's own OpenSSH (below).
+- **Agents.**  Romacs's tools for the harnesses, delegation across
+  worktrees and sessions that outlive the editor, over named pipes (below).
+- **In review, not on this branch.**  How deep a Lisp form may nest decided
+  by one count, the same on every thread and build, rather than by the
+  native stack left: branch `windows/lisp-stack-root`, unsigned.
+
+Next: crash checkpoints, the checks only an optimized build can make, and
+the portable Alpha.
+
 For Romacs's design and repository layout, see
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -65,7 +86,11 @@ own `gc-cons-threshold` as upstream measures; with every engine's at Romacs's
 where its missing world image shows: 1.5 s to run `-Q --batch` against GNU's
 0.19 s, and 2.0 s to an idle window against GNU's 0.41 s.  The run also found
 long loops of Lisp loaded from source that overflow the stack of Romacs's
-evaluator thread on Windows; those rows have no Romacs figure.
+evaluator thread on Windows; those rows have no Romacs figure.  These
+figures are from 15 December, before the move to upstream's v0.3.0.  Long
+loops no longer overflow the evaluator's stack in optimized builds (22
+kinds of loop, 1.5 million times each); the table has not been measured
+again.
 
 Full results, losses and TBDs included:
 [doc/benchmarks-windows.md](doc/benchmarks-windows.md).  Upstream's Linux
@@ -73,10 +98,13 @@ figures: [doc/benchmarks.md](doc/benchmarks.md).
 
 #### TRAMP
 
-TBD.  `romacs-remote`, upstream's multiplexed replacement for GNU TRAMP's
-shell scraping, refuses to connect on Windows for now.  Its manager, cache and
-requests are the same code as on Linux, but its transports (SSH, containers,
-direct Tailscale) are not ported yet.
+`romacs-remote`, upstream's multiplexed replacement for GNU TRAMP's shell
+scraping, runs on Windows with the same manager, cache and requests as on
+Linux.  `/ssh:` goes through the OpenSSH client Windows brings, with
+connection sharing turned off (Microsoft's client cannot share one), and is
+tried on a real host.  `/tailscale:`, `/docker:` and `/podman:` take the same
+code and are not tried yet.  If the OpenSSH client is missing, add it in
+Settings, System, Optional features.
 
 ### T3Code
 
@@ -93,10 +121,10 @@ On Windows:
   child and speaks the same attach, write and note lines over its stdin and
   stdout (`CONTRACT.md`'s child supervision), so a session ends with the
   editor.
-- **TBD.**  Sessions that outlive the editor (`romacs-keeper`), the MCP relay
-  that gives harnesses Romacs's own tools (`romacs-mcp`), and delegation
-  across worktrees: each needs the local sockets Windows does not have in
-  Romacs yet.
+- **Works, over named pipes.**  The MCP relay that gives harnesses Romacs's
+  own tools (`romacs-mcp`), delegation across worktrees, and sessions that
+  outlive the editor, each with its own supervisor (off by default: set
+  `romacs-agent-host-supervision` to `detached`).
 
 ### ChatGPT desktop, Playwright MCP and Chrome DevTools MCP
 
@@ -112,30 +140,30 @@ with their checksums and signature.  For Linux, see upstream's README.
 
 ## Build and run
 
-The port lives on the `windows/gui-bringup` branch; `windows/master` follows
-upstream.  You need Windows 10 or 11 on x64 with a Vulkan driver, and:
+The port lives on `windows/master`.  You need Windows 10 (1903 or later) or
+11 on x64 with a Vulkan driver, and:
 
 - Visual Studio 2022 Build Tools with the C++ workload and the Windows SDK;
 - `rustup`, which installs the toolchain `rust-toolchain.toml` pins;
 - MSYS2 in `C:\msys64` with `mingw-w64-ucrt-x86_64-make` and `pkg-config`,
   for jemalloc's `configure`, a shell script (MSVC compiles the library
   itself);
-- FreeType built with MSVC, found through a `freetype2.pc`.  A script for this
-  step is TBD.
+- FreeType built with MSVC: `tools/build-release-windows.ps1` makes it once
+  from the `freetype-sys` package's own sources.
+
+[doc/windows-build.org](doc/windows-build.org) says it all, from a checkout
+to a folder that runs on another computer.
 
 Clone with LF line endings, which the build checks:
 
 ```powershell
-git clone -c core.autocrlf=false --branch windows/gui-bringup https://github.com/fatfingererr/romacs-windows
+git clone -c core.autocrlf=false --branch windows/master https://github.com/fatfingererr/romacs-windows
 ```
 
-Then, from PowerShell rather than Git Bash, whose `link` hides MSVC's, with
-MSYS2 at the end of `PATH`:
+Then, from PowerShell rather than Git Bash, whose `link` hides MSVC's:
 
 ```powershell
-$env:Path = "$env:Path;C:\msys64\ucrt64\bin;C:\msys64\usr\bin"
-$env:PKG_CONFIG_LIBDIR = 'C:\path\to\freetype\lib\pkgconfig'
-cargo build --release --locked -p romacs-vm-gui --target x86_64-pc-windows-msvc
+powershell -ExecutionPolicy Bypass -File tools\build-release-windows.ps1
 target\x86_64-pc-windows-msvc\release\romacs-vm-gui.exe --loadup
 ```
 

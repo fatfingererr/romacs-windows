@@ -38,12 +38,10 @@ as its argument.")
   ;; so just use it, and anyway `eql' isn't very useful on cons cells.
   `(window-system ,(if (consp value) value `(eql ',value))))
 
-(cl-defmethod frame-creation-function (params &context (window-system nil))
-  ;; It's tempting to get rid of tty-create-frame-with-faces and turn it into
-  ;; this method (i.e. move this method to faces.el), but faces.el is loaded
-  ;; much earlier from loadup.el (before cl-generic and even before
-  ;; cl-preloaded), so we'd first have to reorder that part.
-  (tty-create-frame-with-faces params))
+(cl-defmethod frame-creation-function (_params &context (window-system nil))
+  ;; Romacs has no text terminal to make a frame on: it refuses as GNU
+  ;; does in batch, where its initial terminal names no terminal type.
+  (error "Unknown terminal type"))
 
 (defvar window-system-default-frame-alist nil
   "Window-system dependent default frame parameters.

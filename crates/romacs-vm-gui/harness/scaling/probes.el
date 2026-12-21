@@ -15,7 +15,8 @@
 ;;   :setup  runs uncounted with `n' bound; its value is `it' in :body.
 ;;   :body   the counted work at size `n'.  A batch probe's body runs once
 ;;           with collection held off, so where a collection lands does
-;;           not decide the count; a :gui probe's body is one step, run
+;;           not decide the count (one that counts on collections wraps
+;;           itself in `scaling-collecting'); a :gui probe's body is one step, run
 ;;           :steps R times from timers, each laid out by the host before
 ;;           the next, `i' bound to the step.
 ;;   :budget the largest exponent allowed (default 1.25: n log n).
@@ -81,6 +82,13 @@
 (defun scaling-bytes-add (bytes)
   "Add BYTES read during a :bytes probe's body."
   (setq scaling-bytes (+ (or scaling-bytes 0) bytes)))
+
+(defmacro scaling-collecting (&rest body)
+  "Run BODY with collections paced as outside the runner's binding, which
+holds every collection off, minors too: for a body that counts on them."
+  `(let ((gc-cons-threshold (default-toplevel-value 'gc-cons-threshold))
+         (gc-cons-percentage (default-toplevel-value 'gc-cons-percentage)))
+     ,@body))
 
 (defun scaling--names (prefix n)
   "N strings PREFIX-0 ... PREFIX-(N-1)."

@@ -2,6 +2,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::Command;
@@ -27,6 +28,15 @@ fn now_epoch_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Where Windows's programs keep what is this machine's and this user's; the
+/// file's own rules, not the folder's, keep it private (`private_windows.rs`).
+#[cfg(windows)]
+pub(super) fn endpoint_cache_path() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    dir.is_absolute().then(|| dir.join("romacs").join("remote-endpoints.json"))
+}
+
+#[cfg(unix)]
 fn endpoint_cache_path() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
         return Some(PathBuf::from(dir).join("romacs/remote-endpoints.json"));
@@ -35,6 +45,8 @@ fn endpoint_cache_path() -> Option<PathBuf> {
 }
 
 pub fn load_endpoint_state(key: &str) -> EndpointState {
+    #[cfg(windows)]
+    use super::private as fs;
     let Some(path) = endpoint_cache_path() else { return EndpointState::Missing };
     let Ok(text) = fs::read_to_string(path) else { return EndpointState::Missing };
     let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else { return EndpointState::Missing };
@@ -49,6 +61,8 @@ pub fn load_endpoint_state(key: &str) -> EndpointState {
 }
 
 fn write_endpoint_entry(key: &str, value: serde_json::Value) {
+    #[cfg(windows)]
+    use super::private as fs;
     let Some(path) = endpoint_cache_path() else { return };
     if let Some(parent) = path.parent() {
         let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
@@ -86,7 +100,10 @@ pub struct TailscalePeer {
 
 /// Discover live and offline peers from `tailscale status --json`.
 pub fn discover_tailscale_peers() -> Vec<TailscalePeer> {
-    let Ok(out) = Command::new("tailscale").args(["status", "--json"]).output() else {
+    let mut status = Command::new("tailscale");
+    #[cfg(windows)]
+    super::transport::no_window(&mut status);
+    let Ok(out) = status.args(["status", "--json"]).output() else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -137,7 +154,10 @@ pub fn resolve_tailscale_ip(host: &str) -> Option<String> {
 
 /// Extract concrete `Host` aliases from `~/.ssh/config` (skipping wildcards).
 pub fn discover_ssh_config_hosts() -> Vec<String> {
+    #[cfg(unix)]
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
+    #[cfg(windows)] // where its ssh looks, whatever HOME says
+    let Some(home) = std::env::var_os("USERPROFILE") else { return Vec::new() };
     let path = PathBuf::from(home).join(".ssh/config");
     let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
     let mut hosts = BTreeSet::new();

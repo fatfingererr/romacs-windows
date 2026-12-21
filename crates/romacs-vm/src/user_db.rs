@@ -3,22 +3,26 @@
 pub(crate) struct Account {
     pub name: String,
     pub gecos: String,
-    /// pw_dir, absent when the entry has none.
+    /// `pw_dir`, absent when the entry has none.
     pub home: Option<String>,
 }
 
+#[cfg(unix)]
 pub(crate) fn real_uid() -> u32 {
     crate::host::uid()
 }
 
+#[cfg(unix)]
 pub(crate) fn effective_uid() -> u32 {
     crate::host::euid()
 }
 
+#[cfg(unix)]
 pub(crate) fn real_gid() -> u32 {
     crate::host::gid()
 }
 
+#[cfg(unix)]
 pub(crate) fn effective_gid() -> u32 {
     crate::host::egid()
 }

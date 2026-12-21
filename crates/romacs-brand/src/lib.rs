@@ -41,12 +41,12 @@ pub struct Gc<'p, 'b>(PhantomData<(&'p mut (), Invariant<'b>)>);
 
 impl<'b> Gc<'_, 'b> {
     /// Lend the permission to one call.
-    #[inline(always)]
+    #[inline]
     pub fn by_ref(&mut self) -> Gc<'_, 'b> {
         Gc(PhantomData)
     }
     /// The top-level mint: only the holder of the crate's [`Key`] makes one.
-    #[inline(always)]
+    #[inline]
     pub fn top<K: Key>(_key: &K) -> Gc<'static, 'b> {
         Gc(PhantomData)
     }
@@ -55,7 +55,8 @@ impl<'b> Gc<'_, 'b> {
     /// # Safety
     /// The caller keeps no heap Value in a Rust local across what it passes
     /// this to (each call site says why, as the census row it replaces did).
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub unsafe fn unchecked() -> Gc<'static, 'b> {
         Gc(PhantomData)
     }
@@ -87,12 +88,15 @@ macro_rules! plain {
 plain!(
     [] (), [] bool, [] char, [] u8, [] u16, [] u32, [] u64, [] u128, [] usize,
     [] i8, [] i16, [] i32, [] i64, [] i128, [] isize, [] f32, [] f64, [] String, [] str,
-    [] std::path::Path, [] std::path::PathBuf, [] std::os::fd::OwnedFd, [] std::time::Instant,
+    [] std::path::Path, [] std::path::PathBuf, [] std::time::Instant,
     [T: Plain + ?Sized] &T, [T: Plain + ?Sized] Box<T>, [T: Plain + ?Sized] std::sync::Arc<T>, [T: Plain] Option<T>,
     [T: Plain, E: Plain] Result<T, E>, [T: Plain] Vec<T>, [T: Plain] [T], [T: Plain, const N: usize] [T; N],
     [A: Plain, B: Plain] (A, B), [A: Plain, B: Plain, C: Plain] (A, B, C),
     [A: Plain, B: Plain, C: Plain, D: Plain] (A, B, C, D),
 );
+// Audited with the list above: an owned descriptor, which only Unix has.
+#[cfg(unix)]
+plain!([] std::os::fd::OwnedFd);
 
 /// Raw mode's engine: what a handler gets and moves into its dispatch. Not
 /// `Copy`; made only from a lent permission ([`Eng::lend`]) or by
@@ -103,20 +107,20 @@ pub struct Eng<'x, E>(&'x mut E);
 
 impl<'x, E> Eng<'x, E> {
     /// The driver's handle for a run it holds the permission for.
-    #[inline(always)]
+    #[inline]
     pub fn lend(e: &'x mut E, _gc: Gc<'x, '_>) -> Self {
         Eng(e)
     }
 }
 impl<E> Deref for Eng<'_, E> {
     type Target = E;
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &E {
         self.0
     }
 }
 impl<E> DerefMut for Eng<'_, E> {
-    #[inline(always)]
+    #[inline]
     fn deref_mut(&mut self) -> &mut E {
         self.0
     }
@@ -133,12 +137,12 @@ impl<'b, E> Mx<'_, 'b, E> {
     /// Raw work: plain data in, plain data out. The closure may capture only
     /// `Copy`, `'static` data, so it cannot write a Value to a captured place
     /// nor take the permission with it.
-    #[inline(always)]
+    #[inline]
     pub fn leaf<A: Plain, R: Plain>(&mut self, a: A, f: impl FnOnce(&mut E, A) -> R + Copy + 'static) -> R {
         f(self.e, a)
     }
     /// The engine, for the key holder's collecting operations.
-    #[inline(always)]
+    #[inline]
     pub fn raw<K: Key>(&mut self, _key: &K) -> &mut E {
         self.e
     }
@@ -169,7 +173,7 @@ pub fn without_gc<E, A: Plain, N: Plain>(e: &mut E, a: A, body: for<'m, 'b> fn(M
 /// THEN's result is `'static`, so it cannot hand the engine back to the raw
 /// caller. BODY returns before THEN runs: its frame, whatever it borrowed, is
 /// gone before the dispatch, which can be a sibling call.
-#[inline(always)]
+#[inline]
 pub fn orchestrate<'x, E, A: Plain, N: Plain, R: 'static>(e: Eng<'x, E>, a: A,
     body: for<'m, 'b, 'g> fn(Mx<'m, 'b, E>, Gc<'g, 'b>, A) -> N, then: fn(Eng<'x, E>, N) -> R) -> R {
     let Eng(e) = e;

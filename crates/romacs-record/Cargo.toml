@@ -11,5 +11,14 @@ description = "Flat, versioned records between Romacs's processes: header, hello
 memmap2.workspace = true
 rustix = { workspace = true, features = ["fs", "net"] }
 
+# A region on macOS is a POSIX shared memory object (src/sys.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { workspace = true, features = ["shm"] }
+
+# Windows's own calls for a named pipe, its rules and its owner (pipe.rs),
+# which no crate wraps safely. The version and features the VM builds.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
+
 [lints]
 workspace = true

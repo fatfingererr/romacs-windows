@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""package-release-windows -- assemble and archive a relocatable Windows release.
+
+  python3 tools/package-release-windows NAME BIN_DIR OUT_DIR [--source FILE]
+  python3 tools/package-release-windows --check BIN_DIR
+
+tools/package-release's counterpart.  BIN_DIR holds release builds of
+romacs-vm-gui, romacs-agent-host and romacs-mcp with the hybrid C runtime
+that .cargo/config.toml gives every Windows build: Microsoft's compiler
+runtime linked in, the Universal CRT Windows's own.  Each program's import
+tables (direct and delay-loaded) are read and held to that: it imports the
+Universal CRT from Windows, no DLL of Microsoft's Visual C++ Redistributable
+or debug runtime, no second C runtime, and nothing that is not part of
+Windows; no Microsoft DLL is ever copied in.  --check only reads them and
+says what each program loads.  A checkout with changes makes only a NAME that
+says it is a preview.  FILE is the archive of the release's corresponding
+source, named in BUILD-INFO.txt.  Writes OUT_DIR/NAME/, OUT_DIR/NAME.zip and
+OUT_DIR/NAME.SHA256SUMS:
+
+  romacs.cmd, which runs romacs-vm-gui with GNU's Lisp unless told otherwise
+  bin/romacs-vm-gui.exe  bin/romacs-agent-host.exe  bin/romacs-mcp.exe
+  share/romacs/{lisp,etc,assets/fonts}
+  README.txt  BUILD-INFO.txt  MANIFEST.txt  COPYING  NOTICE  licenses/
+
+The programs find share/romacs beside their bin/ (host::runtime_root), so the
+folder works wherever it is put.  The keeper, mail, browser and remote
+services have no Windows side yet, and are not in it.  Only files Git tracks
+are copied from the checkout, and a release in which any file names the home
+directory of who built it is refused: tools/build-release-windows.ps1 builds
+from a path that names no one.  doc/windows-build.org has the whole way.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TARGET = 'x86_64-pc-windows-msvc'
+PROGRAMS = ('romacs-vm-gui.exe', 'romacs-agent-host.exe', 'romacs-mcp.exe')
+SHARED = ('lisp', 'etc', 'assets/fonts')
+# Explorer starts it in its own folder, where no file of the user's belongs: it
+# goes to theirs.  A later mode argument overrides --loadup.  With no argument
+# its window waits on an error, which would go with it; a crash's code is
+# negative, which `if errorlevel 1' does not see.
+LAUNCHER = ('@setlocal\r\n'
+            '@if "%~1"=="" if /i "%CD%\\"=="%~dp0" cd /d "%USERPROFILE%"\r\n'
+            '@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*\r\n'
+            '@if not "%errorlevel%"=="0" if "%~1"=="" pause\r\n'
+            '@exit /b %errorlevel%\r\n')
+# The hybrid C runtime's Windows half: the Universal CRT, through its API sets.
+UCRT = re.compile(r'api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll')
+# Microsoft's Visual C++ runtime DLLs: the Redistributable's (and ones Windows
+# keeps for old programs), and their debug builds.
+VC = r'(vcruntime|msvcp|msvcr|concrt|vccorlib|vcomp|vcamp|mfcm?|atl)\d'
+REDIST = re.compile(VC + r'.*\.dll|libomp.*\.dll')
+# DLLs no program may load, and why, the first that matches: what a user would
+# have to install, a C runtime beside the Universal CRT, another toolchain's.
+REFUSED = ((re.compile(r'ucrtbased\.dll|' + VC + r'\d*(_\w+?)?u?d[._].*'), "Microsoft's debug runtime, which never goes out"),
+           (REDIST, "a Visual C++ runtime DLL, which a user would have to install"),
+           (re.compile(r'msvcrt\.dll|crtdll\.dll'), 'a second C runtime beside the Universal CRT'),
+           (re.compile(r'(msys-|cyg|libgcc|libstdc\+\+|libwinpthread|libgomp|libssp|libatomic|libquadmath).*\.dll'),
+            "MSYS2's, Cygwin's or MinGW's runtime"))
+# The rest must be Windows's own: an API set, or one of these, each part of
+# Windows 10 1903 and later.  A new one goes here once checked to be.
+API_SET = re.compile(r'api-ms-win-[a-z0-9]+(-[a-z0-9]+)*-l\d+-\d+-\d+\.dll')
+WINDOWS = frozenset(f'{name}.dll' for name in (
+    'advapi32', 'bcrypt', 'bcryptprimitives', 'combase', 'dwmapi', 'dxgi', 'gdi32', 'imm32', 'kernel32', 'ntdll', 'ole32',
+    'oleaut32', 'opengl32', 'setupapi', 'shell32', 'user32', 'uxtheme', 'ws2_32'))
+# The own licence texts of packages in the programs that ship none, each fetched
+# from the package's repository at the commit its release was made from, as
+# NAME-VERSION.FILE (SOURCES.tsv there says where); the tree-sitter grammars'
+# are in etc/tree-sitter/LICENSES.
+SUPPLIED = REPO / 'etc/third-party/LICENSES'
+GRAMMARS = REPO / 'etc/tree-sitter/LICENSES'
+LICENCE = re.compile(r'(licen[cs]e|copying|copyright|notice|unlicense|([al]?gpl|mpl|ofl|ftl)\b)', re.I)
+
+
+def run(*command):
+    return subprocess.run(command, cwd=REPO, check=True, capture_output=True, encoding='utf-8').stdout
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def held(stage):
+    """The files under STAGE, in one order on every system."""
+    return sorted((path for path in stage.rglob('*') if path.is_file()), key=lambda path: path.relative_to(stage).as_posix())
+
+
+def tracked(directory):
+    """The files Git tracks under DIRECTORY, as paths from the checkout."""
+    return [name for name in run('git', 'ls-files', '-z', '--', directory).split('\0') if name]
+
+
+def copy_tree(stage):
+    """The runtime tree, the launcher, the README and the checkout's own notices."""
+    for directory in SHARED:
+        names = tracked(directory)
+        if not names:
+            raise SystemExit(f'package-release-windows: nothing is tracked under {directory}')
+        for name in names:
+            target = stage / 'share/romacs' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / name, target)
+    for name in ('COPYING', 'NOTICE'):
+        shutil.copyfile(REPO / name, stage / name)
+    (stage / 'romacs.cmd').write_bytes(LAUNCHER.encode())
+    readme = (REPO / 'doc/windows-portable.txt').read_text(encoding='utf-8')
+    (stage / 'README.txt').write_text(readme, encoding='utf-8-sig', newline='\r\n')
+
+
+def pe_imports(data):
+    """What the PE program DATA (bytes) imports: two dicts, its import table's
+    and its delay-load table's, from each DLL's name in lower case to the
+    functions taken from it (a name, or #ORDINAL).  ValueError when DATA is no
+    PE program or is cut short."""
+    def word(at, size):
+        if at + size > len(data):
+            raise ValueError(f'cut short before byte {at:#x}')
+        return int.from_bytes(data[at:at + size], 'little')
+
+    if data[:2] != b'MZ' or data[word(0x3c, 4):word(0x3c, 4) + 4] != b'PE\0\0':
+        raise ValueError('no PE header')
+    pe = word(0x3c, 4)
+    optional = pe + 24
+    wide = {0x10b: False, 0x20b: True}.get(word(optional, 2))
+    if wide is None:
+        raise ValueError('an optional header of no known kind')
+    directories = optional + (112 if wide else 96)
+    first = optional + word(pe + 20, 2)
+    # (address, the bytes the file holds of it, where): an import table is never in a section's zero-filled tail.
+    sections = [(word(at + 12, 4), word(at + 16, 4), word(at + 20, 4)) for at in range(first, first + 40 * word(pe + 6, 2), 40)]
+
+    def at(rva):
+        for address, size, raw in sections:
+            if address <= rva < address + size and rva - address + raw < len(data):
+                return rva - address + raw
+        raise ValueError(f'address {rva:#x} is in no section the file holds')
+
+    def text(rva):
+        start = at(rva)
+        return data[start:data.index(b'\0', start)].decode('ascii')
+
+    def functions(rva):
+        names, entry, size = [], at(rva), 8 if wide else 4
+        while thunk := word(entry, size):
+            names.append(f'#{thunk & 0xffff}' if thunk >> (8 * size - 1) else text((thunk & 0x7fffffff) + 2))
+            entry += size
+        return names
+
+    # (directory, descriptor size, its DLL name's field, its name table's fields): an import descriptor's name
+    # table is its OriginalFirstThunk, else (an old bound program) its FirstThunk; a delay-load one's, its INT.
+    tables = []
+    for index, size, name, lists in ((1, 20, 12, (0, 16)), (13, 32, 4, (16,))):
+        table, rva = {}, word(directories + 8 * index, 4) if index < word(directories - 4, 4) else 0
+        entry = at(rva) if rva else None
+        while entry is not None and word(entry + name, 4):
+            names = next((value for field in lists if (value := word(entry + field, 4))), 0)
+            table.setdefault(text(word(entry + name, 4)).lower(), []).extend(functions(names) if names else [])
+            entry += size
+        tables.append(table)
+    return tuple(tables)
+
+
+def refusal(dll):
+    """Why no program may import DLL (a lower-case name), or None."""
+    reason = next((why for pattern, why in REFUSED if pattern.fullmatch(dll)), None)
+    if reason or UCRT.fullmatch(dll) or dll in WINDOWS or API_SET.fullmatch(dll):
+        return reason
+    return "not on this tool's list of Windows DLLs (WINDOWS): add it once checked to ship with Windows 10 1903"
+
+
+def contract(name, data):
+    """The program NAME, its bytes DATA, held to the hybrid C runtime: the
+    lines that say what it loads, and why it is refused (none when it is not)."""
+    try:
+        direct, delayed = pe_imports(data)
+    except (ValueError, UnicodeDecodeError) as error:
+        return [], [f'not a program Windows can load: {error}']
+    pe = int.from_bytes(data[0x3c:0x40], 'little')
+    machine, kind = int.from_bytes(data[pe + 4:pe + 6], 'little'), int.from_bytes(data[pe + 22:pe + 24], 'little')
+    wrong = [f'{dll}{" (delay-loaded)" if table is delayed else ""}: {why}'
+             for table in (direct, delayed) for dll in sorted(table) if (why := refusal(dll))]
+    wrong += [why for bad, why in ((machine != 0x8664, f'made for machine {machine:#06x}, not x86-64'),
+                                   (bool(kind & 0x2000), 'a DLL, not a program')) if bad]
+    crt = sorted(dll for dll in direct if UCRT.fullmatch(dll))
+    if not crt:
+        wrong.append('no import of the Universal CRT: Microsoft\'s whole runtime is linked in (an older build, or flags '
+                     'with +crt-static but without .cargo/config.toml\'s two link arguments)')
+    elif any(REDIST.fullmatch(dll) for table in (direct, delayed) for dll in table):
+        wrong.append('built without .cargo/config.toml\'s Windows flags: RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replaced them, '
+                     'or Cargo ran outside the checkout')
+    used = sum(len(direct[dll]) for dll in crt)
+    return [f'{name}: hybrid C runtime: the Universal CRT Windows\'s own ({used} functions from {", ".join(crt)}), '
+            'Microsoft\'s compiler runtime linked in (no Visual C++ Redistributable DLL)',
+            f'  imports: {", ".join(sorted(direct))}',
+            f'  delay-loaded: {", ".join(sorted(delayed)) or "none"}'], wrong
+
+
+def checked(bin_dir):
+    """The programs in BIN_DIR, each read once and held to the hybrid C
+    runtime (`contract'): their bytes by name, and the lines that say what
+    each loads.  Refused, with every program's reasons, when any is."""
+    programs, report, refused = {}, [], []
+    for name in PROGRAMS:
+        if not (bin_dir / name).is_file():
+            refused.append(f'{name}: not in {bin_dir}')
+            continue
+        programs[name] = (bin_dir / name).read_bytes()
+        lines, wrong = contract(name, programs[name])
+        report += lines
+        refused += [f'{name}: {why}' for why in wrong]
+    if refused:
+        raise SystemExit('package-release-windows: refused, as not every program has the hybrid C runtime:\n  ' + '\n  '.join(refused))
+    return programs, report
+
+
+def copy_programs(stage, bin_dir):
+    """The programs into STAGE's bin/, the very bytes held to the hybrid C
+    runtime (`checked'): nothing is made of a refused release.  What each
+    loads, in lines."""
+    programs, report = checked(bin_dir)
+    (stage / 'bin').mkdir(parents=True)
+    for name, data in programs.items():
+        (stage / 'bin' / name).write_bytes(data)
+    return report
+
+
+def loadable(stage):
+    """The files under STAGE that Windows could load as a program or DLL."""
+    found = []
+    for path in held(stage):
+        data = path.read_bytes()
+        if data[:2] == b'MZ' and len(data) >= 0x40 and data[int.from_bytes(data[0x3c:0x40], 'little'):][:4] == b'PE\0\0':
+            found.append(path.relative_to(stage).as_posix())
+    return found
+
+
+def named(tree):
+    """The packages `cargo tree' printed as TREE, one a line: (name, version)."""
+    return {(match[1], match[2]) for match in re.finditer(r'^([\w-]+) v([^\s|]+)', tree, re.M)}
+
+
+def linked(metadata):
+    """METADATA's packages that are in the programs on Windows, as Cargo's own
+    graph has them: not what only builds or tests them, nor a macro's crate."""
+    roots = [word for root in ('romacs-vm-gui', 'romacs-mcp') for word in ('-p', root)]
+    inside = named(run('cargo', 'tree', '--locked', '--offline', '--target', TARGET, '-e', 'normal,no-proc-macro', '--prefix', 'none', *roots))
+    return sorted((package for package in metadata['packages'] if (package['name'], package['version']) in inside), key=lambda package: (package['name'], package['version']))
+
+
+def is_licence(path):
+    """Whether PATH is a licence's text, by its name or its folder's."""
+    named = LICENCE.match(path.name) or path.parent.name.lower() in ('licenses', 'licences')
+    return bool(named) and path.is_file() and path.suffix.lower() not in ('.rs', '.py', '.h', '.c')
+
+
+def licence_files(package):
+    """PACKAGE's own licence texts and those of the code it carries.  Its own
+    are at the top of its folder or in a LICENSES folder there (as REUSE lays
+    them out), else at the top of the git checkout it came from; deeper ones,
+    four levels at most, belong to code it carries (a C library, tables)."""
+    folder = Path(package['manifest_path']).parent
+    own = {path for pattern in ('*', 'LICENSES/*', 'licenses/*') for path in folder.glob(pattern) if is_licence(path)}
+    above = folder.parent
+    while not own and 'checkouts' in above.parts[:-2]:
+        own = {path for path in above.iterdir() if is_licence(path)}
+        above = above.parent
+    carried = {path for pattern in ('*/*', '*/*/*', '*/*/*/*') for path in folder.glob(pattern) if is_licence(path)} - own
+    return sorted(own), sorted(carried)
+
+
+def third_party(packages):
+    """What the programs are made of besides Romacs: each package with its
+    licence and source; each licence text once, with the packages it is
+    theirs (fetched for one that ships none: SUPPLIED) and the code carried
+    under it; the grammars, whose texts are in GRAMMARS; and the packages
+    whose own text is nowhere in reach."""
+    rows, texts, grammars, bare = [], {}, [], []
+    for package in packages:
+        label = f"{package['name']} {package['version']}"
+        rows.append(f"{label}\t{package['license'] or 'see its text'}\t{package['repository'] or ''}")
+        own, carried = licence_files(package)
+        own = own or sorted(SUPPLIED.glob(f"{package['name']}-{package['version']}.*"))
+        if not own:
+            (grammars if (GRAMMARS / f"{package['name'].removesuffix('-ng')}.LICENSE").is_file() else bare).append(label)
+        folder = Path(package['manifest_path']).parent
+        for path, who in ([(path, f'{label} ({path.name})') for path in own]
+                          + [(path, f'code {label} carries ({path.relative_to(folder).as_posix()})') for path in carried]):
+            text = path.read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n').strip()
+            texts.setdefault(text, []).append(who)
+    return rows, texts, grammars, bare
+
+
+def write_licences(stage):
+    """licenses/: third-party packages' and Rust's, and the icon font's, which
+    the editor carries in itself."""
+    folder = stage / 'licenses'
+    folder.mkdir()
+    metadata = json.loads(run('cargo', 'metadata', '--format-version', '1', '--locked', '--offline', '--filter-platform', TARGET))
+    own = set(metadata['workspace_members'])
+    packages = [p for p in linked(metadata) if p['id'] not in own or 'vendor' in Path(p['manifest_path']).parts]
+    rows, texts, grammars, bare = third_party(packages)
+    if bare:
+        raise SystemExit(f"package-release-windows: no licence text of {', '.join(bare)}: fetch it from its repository at its release's commit "
+                         f"into {SUPPLIED.relative_to(REPO).as_posix()}, as SOURCES.tsv there says of the others")
+    with open(folder / 'THIRD-PARTY.txt', 'w', encoding='utf-8', newline='\r\n') as out:
+        out.write('The packages linked into the programs in bin/, each with its licence and source.\n\n' + '\n'.join(rows) + '\n')
+        if grammars:
+            out.write('\nThe tree-sitter grammars\' licence texts are in share/romacs/etc/tree-sitter/LICENSES:\n' + '\n'.join(grammars) + '\n')
+        out.write('\nA text named NAME-VERSION.FILE is the package\'s own, which it does not ship: taken from its repository at the\n'
+                  'commit of its release, or the nearest one there, as share/romacs/etc/third-party/LICENSES/SOURCES.tsv says.\n')
+        for text, who in sorted(texts.items(), key=lambda item: item[1]):
+            out.write('\n' + '=' * 78 + '\n' + '\n'.join(who) + '\n' + '-' * 78 + '\n' + text + '\n')
+    # Where the icons' notice looks for the texts it names.
+    for name in ('icons/LICENSE', 'icons/LICENSE-Apache-2.0.txt', 'fonts/OFL.txt'):
+        (folder / name).parent.mkdir(exist_ok=True)
+        shutil.copyfile(REPO / 'assets' / name, folder / name)
+    rust = Path(run('rustc', '--print', 'sysroot').strip()) / 'share/doc/rust'
+    shutil.copyfile(rust / 'COPYRIGHT-library.html', folder / 'rust-COPYRIGHT-library.html')
+    return len(rows), grammars
+
+
+def changed():
+    """Whether the checkout holds anything its commit does not."""
+    return bool(run('git', 'status', '--porcelain').strip())
+
+
+def build_info(stage, name, report, source=None):
+    version = re.search(r'^version = "([^"]+)"', (REPO / 'Cargo.toml').read_text(encoding='utf-8'), re.M)[1]
+    lines = [f'Name: {name}', f'Romacs: {version}', f'Source revision: {run("git", "rev-parse", "HEAD").strip()}' + (' with changes: not to be given to others' if changed() else ''),
+             f'Source tree: {"none: the changes are in no commit" if changed() else run("git", "rev-parse", "HEAD^{tree}").strip()}', f'Target: {TARGET}', 'Profile: release', f'Compiler: {run("rustc", "--version").strip()}',
+             'CRT mode: hybrid', 'MSVC compiler runtime: static', 'Universal CRT: Windows system dynamic',
+             f'Corresponding source: {source.name}, {source.stat().st_size} bytes, SHA-256 {digest(source)}' if source else 'Corresponding source: none named',
+             'Windows signature (Authenticode): none']
+    lines += [f'bin/{path.name}: {path.stat().st_size} bytes, SHA-256 {digest(path)}' for path in sorted((stage / 'bin').iterdir())]
+    lines += ['', 'What each program names in its import tables, loaded at its start or on first use (delay-loaded);',
+              'what those DLLs load in turn, and what a program loads by name later, are not listed here:']
+    lines += [f'bin/{line}' if not line.startswith(' ') else line for line in report]
+    (stage / 'BUILD-INFO.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\r\n')
+
+
+def named_home(stage, home):
+    """The files of STAGE that name HOME, in either slash and any case."""
+    parts = [re.escape(part) for part in re.split(r'[\\/]+', str(home)) if part]
+    pattern = re.compile(r'[\\/]+'.join(parts).encode(), re.I)
+    return [path for path in held(stage) if pattern.search(path.read_bytes())]
+
+
+def archive(stage, out):
+    """STAGE in the zip OUT, its names in order and all of one time: the
+    commit's."""
+    stamp = time.gmtime(int(run('git', 'log', '-1', '--format=%ct').strip()))[:6]
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as packed:
+        for path in held(stage):
+            entry = zipfile.ZipInfo(f'{stage.name}/{path.relative_to(stage).as_posix()}', stamp)
+            entry.compress_type, entry.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+            packed.writestr(entry, path.read_bytes())
+
+
+def main(arguments):
+    if len(arguments) == 2 and arguments[0] == '--check':
+        print('\n'.join(checked(Path(arguments[1]))[1]))
+        return
+    source = None
+    if len(arguments) == 5 and arguments[3] == '--source':
+        source, arguments = Path(arguments[4]), arguments[:3]
+        if not source.is_file():
+            raise SystemExit(f'package-release-windows: no source archive {source}')
+    if len(arguments) != 3:
+        raise SystemExit(__doc__)
+    name, bin_dir, out = arguments[0], Path(arguments[1]), Path(arguments[2])
+    stage, packed = out / name, out / f'{name}.zip'
+    if stage.exists() or packed.exists():
+        raise SystemExit(f'package-release-windows: {stage} or its archive already exists')
+    if changed() and 'preview' not in name:
+        raise SystemExit('package-release-windows: the checkout has changes, so its source is no commit: name it a preview')
+    report = copy_programs(stage, bin_dir)
+    copy_tree(stage)
+    stray = sorted(set(loadable(stage)) - {f'bin/{name}' for name in PROGRAMS})
+    if stray:
+        raise SystemExit('package-release-windows: programs or DLLs no check has read are in the folder:\n  ' + '\n  '.join(stray))
+    count, grammars = write_licences(stage)
+    build_info(stage, name, report, source)
+    named = named_home(stage, Path.home())
+    if named:
+        raise SystemExit('package-release-windows: these name the home directory of who built them:\n  ' + '\n  '.join(map(str, named)))
+    listed = [f'{digest(path)}  {path.relative_to(stage).as_posix()}' for path in held(stage)]
+    (stage / 'MANIFEST.txt').write_text('\n'.join(listed) + '\n', encoding='utf-8', newline='\n')
+    archive(stage, packed)
+    (out / f'{name}.SHA256SUMS').write_text(f'{digest(packed)}  {packed.name}\n', encoding='ascii', newline='\n')
+    print(f'package-release-windows: {len(listed) + 1} files, {count} third-party packages, {len(grammars)} of them grammars whose texts are in etc')
+    print(f'package-release-windows: wrote {packed}, {packed.stat().st_size} bytes')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

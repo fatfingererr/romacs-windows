@@ -2304,26 +2304,6 @@ frame parameters in PARAMETERS."
 				   (list (cons 'cursor-color fg)))))))
 
 
-(defun tty-create-frame-with-faces (&optional parameters)
-  "Create and return a frame from optional frame parameters PARAMETERS.
-If PARAMETERS contains a `reverse' parameter, handle that."
-  (let ((frame (make-terminal-frame parameters))
-	success)
-    (unwind-protect
-	(with-selected-frame frame
-	  (tty-handle-reverse-video frame (frame-parameters frame))
-
-          (unless (terminal-parameter frame 'terminal-initted)
-            (set-terminal-parameter frame 'terminal-initted t)
-            (set-locale-environment nil frame)
-            (tty-run-terminal-initialization frame nil t))
-	  (frame-set-background-mode frame t)
-	  (face-set-after-frame-default frame parameters)
-	  (setq success t))
-      (unless success
-	(delete-frame frame)))
-    frame))
-
 (defun tty-find-type (pred type)
   "Return the longest prefix of TYPE to which PRED returns non-nil.
 TYPE should be a tty type name such as \"xterm-16color\".

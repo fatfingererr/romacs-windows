@@ -9468,6 +9468,11 @@ Return value:
   * otherwise, nil
 
 (fn E)" t)
+(autoload 'ffap-other-window "ffap"
+"Like `ffap', but put buffer in another window.
+Only intended for interactive use.
+
+(fn FILENAME)" t)
 (autoload 'dired-at-point "ffap"
 "Start Dired, defaulting to file at point.  See `ffap'.
 If `dired-at-point-require-prefix' is set, the prefix meaning is reversed.
@@ -18181,6 +18186,33 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-datetree" '("org-datetree-"))
 
 
+;;; Generated autoloads from org/org-display.el
+
+(register-definition-prefixes "org-display" '("org-"))
+
+
+;;; Generated autoloads from org/org-display-headings.el
+
+(register-definition-prefixes "org-display-headings" '("org-display-headings--" "romacs-org-chrome-"))
+
+
+;;; Generated autoloads from org/org-display-items.el
+
+(autoload 'org-display-items--clear "org-display-items"
+"Remove only our display and face properties from BEG to END.
+
+(fn BEG END &optional LOUD)")
+(autoload 'org-display-items--fontify "org-display-items"
+"Style Org tasks, list markers, rules, metadata and timestamps in BEG..END.
+
+(fn BEG END)")
+(autoload 'org-display-items--setup "org-display-items"
+"Install buffer-local face remappings for Org display items.")
+(autoload 'org-display-items--teardown "org-display-items"
+"Remove buffer-local face remappings installed for Org display items.")
+(register-definition-prefixes "org-display-items" '("org-display-items--"))
+
+
 ;;; Generated autoloads from org/org-duration.el
 
 (register-definition-prefixes "org-duration" '("org-duration-"))
@@ -18194,6 +18226,16 @@ With a numeric prefix, show all headlines up to that level.
 ;;; Generated autoloads from org/org-element-ast.el
 
 (register-definition-prefixes "org-element-ast" '("org-element-"))
+
+
+;;; Generated autoloads from org/org-element-cache-fast.el
+
+(register-definition-prefixes "org-element-cache-fast" '("org-element--"))
+
+
+;;; Generated autoloads from org/org-element-context-cache.el
+
+(register-definition-prefixes "org-element-context-cache" '("org-element--"))
 
 
 ;;; Generated autoloads from org/org-entities.el
@@ -18219,6 +18261,11 @@ With a numeric prefix, show all headlines up to that level.
 ;;; Generated autoloads from org/org-fold-core.el
 
 (register-definition-prefixes "org-fold-core" '("org-fold-core-"))
+
+
+;;; Generated autoloads from org/org-fold-fast.el
+
+(register-definition-prefixes "org-fold-fast" '("org-fold-fast--"))
 
 
 ;;; Generated autoloads from org/org-footnote.el
@@ -18306,6 +18353,16 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-plot" '("org-"))
 
 
+;;; Generated autoloads from org/org-presentation-agenda.el
+
+(register-definition-prefixes "org-presentation-agenda" '("org-"))
+
+
+;;; Generated autoloads from org/org-presentation-blocks.el
+
+(register-definition-prefixes "org-presentation-blocks" '("org-presentation-blocks--"))
+
+
 ;;; Generated autoloads from org/org-protocol.el
 
 (register-definition-prefixes "org-protocol" '("org-"))
@@ -18316,6 +18373,61 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-refile" '("org-"))
 
 
+;;; Generated autoloads from org/org-romacs.el
+
+(register-definition-prefixes "org-romacs" '("org-romacs-"))
+
+
+;;; Generated autoloads from org/org-romacs-engine.el
+
+(defvar org-romacs-native-engine t
+"When non-nil, accelerate Org-mode with Romacs's native Rust engine.
+Controls native fontification, O(log N) heading navigation and queries,
+zero-hook typing when the Elisp element cache is empty, and fast local
+`org-element-at-point' / `org-element-context' / `org-element-parse-buffer'.")
+(custom-autoload 'org-romacs-native-engine "org-romacs-engine" t)
+(autoload 'org-romacs-engine--active-p "org-romacs-engine"
+"Return non-nil when the native Rust Org engine is eligible in current buffer.")
+(autoload 'org-romacs-engine--setup-font-lock "org-romacs-engine"
+"Route both fontifiers through Org so presentation can change at run time.")
+(autoload 'org-romacs-engine--fontify-region "org-romacs-engine"
+"Fontify Org region BEG..END via Rust, falling back to default font-lock.
+
+(fn BEG END &optional LOUDLY)")
+(autoload 'org-romacs-engine--skip-cache-hooks-p "org-romacs-engine"
+"Return non-nil when Elisp cache change hooks can be skipped in O(1).")
+(autoload 'org-romacs-engine--resolve-cache-element "org-romacs-engine"
+"Resolve EPOM to the canonical cached element in its owning buffer's cache.
+
+(fn EPOM)")
+(autoload 'org-romacs-engine--at-point "org-romacs-engine"
+"Native fast path for `org-element-at-point' at EPOM.
+Return `fallback' when CACHED-ONLY or ineligible.
+
+(fn EPOM CACHED-ONLY)")
+(autoload 'org-romacs-engine--context "org-romacs-engine"
+"Native fast path for `org-element-context'; return `fallback' if ineligible.
+
+(fn ELEMENT)")
+(autoload 'org-romacs-engine--parse-buffer "org-romacs-engine"
+"Native fast path for `org-element-parse-buffer' at GRANULARITY.
+Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks.
+
+(fn GRANULARITY VISIBLE-ONLY KEEP-DEFERRED)")
+(autoload 'org-romacs-engine--up-heading-safe "org-romacs-engine"
+"Native O(log N) implementation of `org-up-heading-safe'.")
+(autoload 'org-romacs-engine--end-of-subtree "org-romacs-engine"
+"Native O(log N) implementation of `org-end-of-subtree' (when ELEMENT is nil).
+
+(fn &optional INVISIBLE-OK TO-HEADING)")
+(autoload 'org-romacs-engine--cache-map "org-romacs-engine"
+"Native Rust fast path for headline `org-element-cache-map'.
+Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp.
+
+(fn FUNC GRANULARITY RESTRICT-ELEMENTS NEXT-RE FAIL-RE FROM-POS TO-POS AFTER-ELEMENT LIMIT-COUNT NARROW)")
+(register-definition-prefixes "org-romacs-engine" '("org-romacs-engine--"))
+
+
 ;;; Generated autoloads from org/org-src.el
 
 (register-definition-prefixes "org-src" '("org-"))
@@ -18324,6 +18436,23 @@ With a numeric prefix, show all headlines up to that level.
 ;;; Generated autoloads from org/org-table.el
 
 (register-definition-prefixes "org-table" '("org"))
+
+
+;;; Generated autoloads from org/org-table-display.el
+
+(autoload 'romacs-org-table-toggle-raw "org-table-display"
+"Toggle raw editing for the Org table at point." '(org-mode))
+(register-definition-prefixes "org-table-display" '("org-table-display--" "romacs-org-table-"))
+
+
+;;; Generated autoloads from org/org-table-display-render.el
+
+(register-definition-prefixes "org-table-display-render" '("romacs-org-table-"))
+
+
+;;; Generated autoloads from org/org-table-fast.el
+
+(register-definition-prefixes "org-table-fast" '("org-table-fast-"))
 
 
 ;;; Generated autoloads from org/org-tempo.el
@@ -28561,6 +28690,11 @@ Interactively, the revision at point in a log, else one read.
 (register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
 
 
+;;; Generated autoloads from vc/vc-change-patch.el
+
+(register-definition-prefixes "vc-change-patch" '("vc-change-"))
+
+
 ;;; Generated autoloads from vc/vc-change-syntax.el
 
 (register-definition-prefixes "vc-change-syntax" '("vc-change-"))
@@ -30909,6 +31043,43 @@ to control which program to use when looking for matches.
 ;;; Generated autoloads from progmodes/xscheme.el
 
 (register-definition-prefixes "xscheme" '("exit-scheme-interaction-mode" "global-set-scheme-interaction-buffer" "local-" "reset-scheme" "run-scheme" "scheme-" "start-scheme" "xscheme-"))
+
+
+;;; Generated autoloads from xt-mouse.el
+
+(defvar xterm-mouse-mode-called nil
+"If `xterm-mouse-mode' has been called already.
+This can be used to detect if xterm-mouse-mode was explicitly set.")
+(defvar xterm-mouse-mode nil
+"Non-nil if Xterm-Mouse mode is enabled.
+See the `xterm-mouse-mode' command
+for a description of this minor mode.
+Setting this variable directly does not take effect;
+either customize it (see the info node `Easy Customization')
+or call the function `xterm-mouse-mode'.")
+(custom-autoload 'xterm-mouse-mode "xt-mouse" nil)
+(autoload 'xterm-mouse-mode "xt-mouse"
+"Toggle XTerm mouse mode.
+
+In GNU Emacs this decodes mouse reports on text terminals compatible
+with xterm.  Romacs has no text terminal, so the mode only records
+that it is on; the graphical display delivers mouse events itself.
+
+This is a global minor mode.  If called interactively, toggle the
+`Xterm-Mouse mode' mode.  If the prefix argument is positive, enable the
+mode, and if it is zero or negative, disable the mode.
+
+If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
+mode if ARG is nil, omitted, or is a positive number.  Disable the mode
+if ARG is a negative number.
+
+To check whether the minor mode is enabled in the current buffer,
+evaluate `(default-value \\='xterm-mouse-mode)'.
+
+The mode's hook is called both when the mode is enabled and when it is
+disabled.
+
+(fn &optional ARG)" t)
 
 
 ;;; Generated autoloads from textmodes/yaml-ts-mode.el

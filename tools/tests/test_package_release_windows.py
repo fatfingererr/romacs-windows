@@ -1,0 +1,261 @@
+"""package-release-windows: what is linked in, whose notices go with it, and what keeps a release from being made."""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+LOADER = importlib.machinery.SourceFileLoader('package_release_windows', str(REPO / 'tools/package-release-windows'))
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+tool = importlib.util.module_from_spec(SPEC)
+LOADER.exec_module(tool)
+
+
+def package(name, folder='/none'):
+    return {'id': name, 'name': name, 'version': '1', 'license': 'MIT', 'repository': None, 'manifest_path': f'{folder}/Cargo.toml'}
+
+
+def pe(direct=(), delayed=(), wide=True, machine=0x8664, kind=0x22):
+    """A PE program whose import table names DIRECT and whose delay-load table
+    names DELAYED, each a list of (DLL, [function or #ORDINAL]).  They are in
+    its second section, at address 0x3000 but file offset 0x400, after a first
+    one the tables are not in; the bound import address tables hold addresses,
+    not names, so only the name tables give the names."""
+    body, address, size = bytearray(), 0x3000, 8 if wide else 4
+
+    def place(data):
+        at = address + len(body)
+        body.extend(data + b'\0' * (-len(data) % 8))
+        return at
+
+    def descriptors(entries, delay):
+        packed = b''
+        for dll, functions in entries:
+            name = place(dll.encode() + b'\0')
+            thunks = [(1 << (8 * size - 1)) | int(f[1:]) if f.startswith('#') else place(b'\0\0' + f.encode() + b'\0') for f in functions]
+            names = place(b''.join(thunk.to_bytes(size, 'little') for thunk in thunks) + b'\0' * size)
+            bound = place(b''.join(((0x140001000 if wide else 0x401000) + 16 * i).to_bytes(size, 'little') for i in range(len(thunks))) + b'\0' * size)
+            packed += struct.pack('<8I', 1, name, 0, bound, names, 0, 0, 0) if delay else struct.pack('<5I', names, 0, 0, name, bound)
+        return place(packed + b'\0' * (32 if delay else 20)) if entries else 0
+
+    imports, delays = descriptors(direct, False), descriptors(delayed, True)
+    directories = bytearray(16 * 8)
+    struct.pack_into('<I', directories, 8, imports)
+    struct.pack_into('<I', directories, 13 * 8, delays)
+    optional = struct.pack('<H', 0x20b if wide else 0x10b).ljust(108 if wide else 92, b'\0') + struct.pack('<I', 16) + bytes(directories)
+    header = b'MZ'.ljust(0x3c, b'\0') + struct.pack('<I', 0x40) + b'PE\0\0' + struct.pack('<HHIIIHH', machine, 2, 0, 0, 0, len(optional), kind)
+    sections = (struct.pack('<8sIIIIIIHHI', b'.text', 0x100, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0)
+                + struct.pack('<8sIIIIIIHHI', b'.idata', len(body), address, len(body), 0x400, 0, 0, 0, 0, 0))
+    return (header + optional + sections).ljust(0x200, b'\0') + b'\xcc' * 0x200 + bytes(body)
+
+
+HYBRID = [('KERNEL32.dll', ['GetLastError']), ('api-ms-win-crt-runtime-l1-1-0.dll', ['_initterm', '_initterm_e']),
+          ('api-ms-win-crt-heap-l1-1-0.dll', ['malloc', 'free']), ('api-ms-win-core-synch-l1-2-0.dll', ['WaitOnAddress'])]
+
+
+class Package(unittest.TestCase):
+    def test_the_packages_are_read_from_cargo_s_tree(self):
+        tree = 'romacs-mcp v0.1.2 (R:\\crates\\romacs-mcp)\nserde_json v1.0.154\nserde_json v1.0.154 (*)\n\nwinit v0.31.0-beta.2 (https://x/winit?rev=68#68848)\n'
+        self.assertEqual(tool.named(tree), {('romacs-mcp', '0.1.2'), ('serde_json', '1.0.154'), ('winit', '0.31.0-beta.2')})
+
+    def test_a_licence_text_is_given_once_with_all_who_carry_it(self):
+        # A text deeper in a package is the code's it carries, never the
+        # package's own: one with no other has none, unless it was fetched.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, path, text in (('a', 'COPYING', 'one'), ('b', 'COPYING', 'one\r\n'), ('c', 'c-source/COPYING', 'two'),
+                                     ('d', 'c-source/COPYING', 'two'), ('tree-sitter-x', 'src/x.c', ''), ('e', 'README', '')):
+                (root / name / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / name / path).write_text(text, newline='')
+            (root / 'supplied').mkdir()
+            (root / 'supplied/d-1.LICENSE-MIT').write_text('three')
+            (root / 'grammars').mkdir()
+            (root / 'grammars/tree-sitter-x.LICENSE').write_text('x')
+            old = tool.SUPPLIED, tool.GRAMMARS
+            tool.SUPPLIED, tool.GRAMMARS = root / 'supplied', root / 'grammars'
+            try:
+                rows, texts, grammars, bare = tool.third_party([package(name, f'{folder}/{name}') for name in ('a', 'b', 'c', 'd', 'tree-sitter-x', 'e')])
+            finally:
+                tool.SUPPLIED, tool.GRAMMARS = old
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(texts, {'one': ['a 1 (COPYING)', 'b 1 (COPYING)'], 'two': ['code c 1 carries (c-source/COPYING)', 'code d 1 carries (c-source/COPYING)'],
+                                 'three': ['d 1 (d-1.LICENSE-MIT)']})
+        self.assertEqual((grammars, bare), (['tree-sitter-x 1'], ['c 1', 'e 1']))
+
+    def test_a_licence_is_known_by_its_name_or_its_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('LGPL-3.0-or-later.txt', 'MPL-2.0.txt', 'docs/FTL.TXT', 'LICENSES/MIT.txt', 'license.rs', 'README.md', 'oflags.txt',
+                         'src/polyfill/once_cell/LICENSE-APACHE'):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(name)
+            own, carried = tool.licence_files(package('a', folder))
+        self.assertEqual(sorted(path.name for path in own), ['LGPL-3.0-or-later.txt', 'MIT.txt', 'MPL-2.0.txt'])
+        self.assertEqual(sorted(path.name for path in carried), ['FTL.TXT', 'LICENSE-APACHE'])
+
+    def test_a_file_naming_the_builder_s_home_is_found_however_it_is_written(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            (stage / 'clean').write_bytes(b'cargo/registry C:/Users/someone-else/x')
+            for name, data in (('slash', b'\0C:/Users/Me/x'), ('back', b'c:\\users\\me\\.cargo'), ('double', b'C:\\\\Users\\\\Me')):
+                (stage / name).write_bytes(data)
+            self.assertEqual([path.name for path in tool.named_home(stage, r'C:\Users\Me')], ['back', 'double', 'slash'])
+
+    @unittest.skipUnless(os.name == 'nt', "cmd.exe's own rules")
+    def test_the_launcher_starts_at_home_waits_on_a_crash_and_passes_the_code_on(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def opened(code, where, *arguments):
+                script = tool.LAUNCHER.replace('@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*', f'@cd & cmd /c exit {code}').replace('pause', 'echo waits')
+                (Path(folder) / 'romacs.cmd').write_text(script, newline='')
+                ran = subprocess.run(['cmd', '/c', str(Path(folder) / 'romacs.cmd'), *arguments], cwd=where, capture_output=True, text=True, check=False)
+                return Path(ran.stdout.split('\n')[0].strip()), 'waits' in ran.stdout, ran.returncode & 0xffffffff
+            self.assertEqual(opened(0, folder), (Path.home(), False, 0))
+            self.assertEqual(opened(-1073741571, folder), (Path.home(), True, 0xc00000fd))
+            self.assertEqual(opened(3, REPO, 'x.txt'), (REPO, False, 3))
+            self.assertEqual(opened(0, folder, 'x.txt'), (Path(folder), False, 0))
+
+    def test_the_import_tables_are_read_as_windows_reads_them(self):
+        for wide in (True, False):
+            direct, delayed = tool.pe_imports(pe([('KERNEL32.dll', ['GetLastError', '#7']), ('kernel32.dll', ['Sleep'])],
+                                                 [('USER32.dll', ['MessageBoxW'])], wide=wide))
+            self.assertEqual(direct, {'kernel32.dll': ['GetLastError', '#7', 'Sleep']})
+            self.assertEqual(delayed, {'user32.dll': ['MessageBoxW']})
+        self.assertEqual(tool.pe_imports(pe()), ({}, {}))
+
+    def test_a_program_with_the_hybrid_runtime_is_taken_and_said_so(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in tool.PROGRAMS:
+                (root / name).write_bytes(pe(HYBRID, [('dwmapi.dll', ['DwmFlush'])]))
+            report = tool.copy_programs(root / 'stage', root)
+            self.assertEqual(sorted(path.name for path in (root / 'stage/bin').iterdir()), sorted(tool.PROGRAMS))
+            self.assertTrue(all((root / 'stage/bin' / name).read_bytes() == (root / name).read_bytes() for name in tool.PROGRAMS))
+        self.assertEqual(len(report), 3 * len(tool.PROGRAMS))
+        self.assertIn('hybrid C runtime', report[0])
+        self.assertIn('4 functions from api-ms-win-crt-heap-l1-1-0.dll, api-ms-win-crt-runtime-l1-1-0.dll', report[0])
+        self.assertEqual(report[1], '  imports: api-ms-win-core-synch-l1-2-0.dll, api-ms-win-crt-heap-l1-1-0.dll, '
+                                    'api-ms-win-crt-runtime-l1-1-0.dll, kernel32.dll')
+        self.assertEqual(report[2], '  delay-loaded: dwmapi.dll')
+
+    def test_a_program_without_the_hybrid_runtime_is_refused_and_nothing_made(self):
+        # The one wrong program among right ones, direct or delay-loaded; each with what its message must say.
+        visual = "a Visual C++ runtime DLL, which a user would have to install"
+        for imports, delayed, said in (
+                ([('KERNEL32.dll', ['GetLastError'])], [], "no import of the Universal CRT: Microsoft's whole runtime is linked in"),
+                (HYBRID + [('VCRUNTIME140.dll', ['memcpy'])], [], f'vcruntime140.dll: {visual}'),
+                (HYBRID + [('VCRUNTIME140.dll', ['memcpy'])], [], "built without .cargo/config.toml's Windows flags: RUSTFLAGS"),
+                (HYBRID + [('VCRUNTIME140_1.dll', ['__CxxFrameHandler4'])], [], f'vcruntime140_1.dll: {visual}'),
+                (HYBRID, [('MSVCP140.dll', ['?_Xlength_error@std@@YAXPEBD@Z'])], f'msvcp140.dll (delay-loaded): {visual}'),
+                (HYBRID + [('msvcp140_atomic_wait.dll', ['#1'])], [], f'msvcp140_atomic_wait.dll: {visual}'),
+                (HYBRID + [('concrt140.dll', ['#1']), ('vcomp140.dll', ['#1'])], [], f'vcomp140.dll: {visual}'),
+                (HYBRID + [('msvcr120.dll', ['#1'])], [], f'msvcr120.dll: {visual}'),
+                (HYBRID + [('VCRUNTIME140D.dll', ['memcpy'])], [], "vcruntime140d.dll: Microsoft's debug runtime"),
+                (HYBRID + [('vcruntime140_threadsd.dll', ['#1'])], [], "vcruntime140_threadsd.dll: Microsoft's debug runtime"),
+                (HYBRID + [('msvcp140d_atomic_wait.dll', ['#1'])], [], "msvcp140d_atomic_wait.dll: Microsoft's debug runtime"),
+                ([('KERNEL32.dll', ['GetLastError']), ('ucrtbased.dll', ['malloc'])], [], "ucrtbased.dll: Microsoft's debug runtime"),
+                (HYBRID + [('msvcrt.dll', ['printf'])], [], 'msvcrt.dll: a second C runtime'),
+                (HYBRID + [('msys-2.0.dll', ['#1']), ('libwinpthread-1.dll', ['#1'])], [], "libwinpthread-1.dll: MSYS2's, Cygwin's or MinGW's"),
+                (HYBRID, [('freetype.dll', ['FT_Init_FreeType'])], "freetype.dll (delay-loaded): not on this tool's list of Windows DLLs"),
+                (HYBRID + [('ext-ms-win-ntuser-window-l1-1-0.dll', ['#1'])], [], "ext-ms-win-ntuser-window-l1-1-0.dll: not on this tool's list"),
+                (HYBRID + [('api-ms-win-made-up.dll', ['#1'])], [], "api-ms-win-made-up.dll: not on this tool's list")):
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for name in tool.PROGRAMS:
+                    (root / name).write_bytes(pe(imports, delayed) if name == 'romacs-mcp.exe' else pe(HYBRID))
+                with self.assertRaises(SystemExit) as refused:
+                    tool.copy_programs(root / 'stage', root)
+                self.assertIn(f'romacs-mcp.exe: {said}', str(refused.exception))
+                self.assertNotIn('romacs-vm-gui.exe', str(refused.exception))
+                self.assertFalse((root / 'stage').exists())
+
+    def test_every_program_s_reasons_are_given_at_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'romacs-vm-gui.exe').write_bytes(pe([('KERNEL32.dll', ['GetLastError'])]))
+            (root / 'romacs-mcp.exe').write_bytes(pe(HYBRID, machine=0x14c))
+            with self.assertRaises(SystemExit) as refused:
+                tool.checked(root)
+        said = str(refused.exception)
+        self.assertIn('romacs-vm-gui.exe: no import of the Universal CRT', said)
+        self.assertIn(f'romacs-agent-host.exe: not in {root}', said)
+        self.assertIn('romacs-mcp.exe: made for machine 0x014c, not x86-64', said)
+
+    def test_what_is_no_whole_program_is_refused(self):
+        for data in (b'', b'not a program', b'MZ' + b'\0' * 0x3e, pe(HYBRID)[:0x420], pe(HYBRID).replace(b'PE\0\0', b'NE\0\0', 1)):
+            with self.subTest(data=data[:8]):
+                self.assertTrue(tool.contract('x.exe', data)[1][0].startswith('not a program Windows can load: '))
+        self.assertEqual(tool.contract('x.dll', pe(HYBRID, kind=0x2022))[1], ['a DLL, not a program'])
+
+    def test_check_says_what_each_program_loads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in tool.PROGRAMS:
+                (root / name).write_bytes(pe(HYBRID))
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                tool.main(['--check', str(root)])
+            self.assertEqual(said.getvalue().count('hybrid C runtime'), len(tool.PROGRAMS))
+            (root / 'romacs-mcp.exe').write_bytes(pe([('KERNEL32.dll', ['GetLastError'])]))
+            with self.assertRaisesRegex(SystemExit, 'romacs-mcp.exe: no import of the Universal CRT'):
+                tool.main(['--check', str(root)])
+
+    def test_build_info_names_the_hybrid_runtime(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            (stage / 'bin').mkdir()
+            (stage / 'bin/romacs-vm-gui.exe').write_bytes(pe(HYBRID))
+            answers = {'rev-parse': 'abc\n', 'log': '0\n', '--version': 'rustc 1.96.1\n', 'status': ''}
+            with mock.patch.object(tool, 'run', lambda *words: answers[words[1]]):
+                tool.build_info(stage, 'NAME', ['romacs-vm-gui.exe: hybrid C runtime ...', '  imports: kernel32.dll'])
+            info = (stage / 'BUILD-INFO.txt').read_text(encoding='utf-8').splitlines()
+        for line in ('CRT mode: hybrid', 'MSVC compiler runtime: static', 'Universal CRT: Windows system dynamic',
+                     'bin/romacs-vm-gui.exe: hybrid C runtime ...', '  imports: kernel32.dll'):
+            self.assertIn(line, info)
+
+    def test_a_folder_s_other_programs_and_dlls_are_found(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            (stage / 'bin').mkdir()
+            (stage / 'bin/romacs-vm-gui.exe').write_bytes(pe(HYBRID))
+            (stage / 'share').mkdir()
+            (stage / 'share/grammar.dll').write_bytes(pe())
+            (stage / 'share/MZ.txt').write_text('MZ is not enough')
+            self.assertEqual(tool.loadable(stage), ['bin/romacs-vm-gui.exe', 'share/grammar.dll'])
+
+    @unittest.skipUnless(os.name == 'nt', "Windows's own programs")
+    def test_real_programs_are_read_and_held_to_it(self):
+        # cmd.exe has both tables, its C runtime all Windows's; python.org's Python is built with the DLL runtime (/MD).
+        direct, delayed = tool.pe_imports((Path(os.environ['SystemRoot']) / 'System32/cmd.exe').read_bytes())
+        self.assertTrue(direct and delayed)
+        self.assertTrue(any(tool.UCRT.fullmatch(name) for name in direct))
+        self.assertTrue(all(name.endswith('.dll') and functions for name, functions in {**direct, **delayed}.items()))
+        data = Path(sys.executable).read_bytes()
+        if 'vcruntime140.dll' not in tool.pe_imports(data)[0]:
+            self.skipTest(f'{sys.executable} does not use the DLL runtime')
+        self.assertIn("vcruntime140.dll: a Visual C++ runtime DLL, which a user would have to install", tool.contract('python.exe', data)[1])
+
+    def test_the_archive_holds_the_folder_and_is_the_same_twice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder) / 'Romacs'
+            (stage / 'bin').mkdir(parents=True)
+            (stage / 'bin/a').write_text('a')
+            (stage / 'README.txt').write_text('r')
+            made = []
+            for name in ('1.zip', '2.zip'):
+                tool.archive(stage, Path(folder) / name)
+                made.append((Path(folder) / name).read_bytes())
+            self.assertEqual(made[0], made[1])
+            with zipfile.ZipFile(Path(folder) / '1.zip') as held:
+                self.assertEqual(held.namelist(), ['Romacs/README.txt', 'Romacs/bin/a'])
+
+
+if __name__ == '__main__':
+    unittest.main()

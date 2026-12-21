@@ -3,14 +3,24 @@
 pub mod cache;
 pub mod conn;
 pub mod ops;
+#[cfg(windows)]
+#[path = "private_windows.rs"]
+mod private;
+mod procs;
+#[cfg(unix)]
 pub mod pty_bridge;
 pub mod tailscale;
 pub mod transport;
+#[cfg(windows)]
+pub use private::PrivateFiles;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as OwnedFd;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -24,6 +34,7 @@ use romacs_remote_proto::path::RemotePath;
 
 use self::cache::{CachedDir, CachedFile};
 use self::conn::RemoteConn;
+use self::procs::ProcTable;
 
 const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(5);
 
@@ -65,13 +76,12 @@ pub struct RemoteProcBridge {
     pub stderr_read: Option<OwnedFd>,
 }
 
-struct ProcPipeSink {
-    stdout_tx: Option<File>,
-    stderr_tx: Option<File>,
-    exit_status: Option<(Option<i32>, Option<i32>)>,
-}
+/// Makes a pipe, our end first, whose bytes flow to us when the argument
+/// says so. Our end is the caller's to wait on, which on Windows takes an
+/// overlapped one of its own making.
+#[cfg(windows)]
+pub type MakePipe = fn(bool) -> std::io::Result<(OwnedFd, OwnedFd)>;
 
-type ProcTable = Arc<Mutex<HashMap<(String, u64), ProcPipeSink>>>;
 type WatchQueue = Arc<Mutex<VecDeque<QueuedWatchEvent>>>;
 
 pub struct RemoteManager {
@@ -79,6 +89,8 @@ pub struct RemoteManager {
     procs: ProcTable,
     watches: WatchQueue,
     cache_ttl: Duration,
+    #[cfg(windows)]
+    make_pipe: MakePipe,
 }
 
 impl Default for RemoteManager {
@@ -91,10 +103,27 @@ impl RemoteManager {
     pub fn new(cache_ttl: Duration) -> Self {
         Self {
             conns: Mutex::new(HashMap::new()),
-            procs: Arc::new(Mutex::new(HashMap::new())),
+            procs: ProcTable::default(),
             watches: Arc::new(Mutex::new(VecDeque::new())),
             cache_ttl,
+            #[cfg(windows)]
+            make_pipe: |_| Err(std::io::ErrorKind::Unsupported.into()),
         }
+    }
+
+    /// With the file of endpoints' tokens kept by FILES.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn with_private_files(self, files: PrivateFiles) -> Self {
+        private::keep(files);
+        self
+    }
+
+    /// With remote processes' local pipes made by MAKE.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn with_pipes(self, make: MakePipe) -> Self {
+        Self { make_pipe: make, ..self }
     }
 
     pub fn is_connected(&self, remote: &RemotePath) -> bool {
@@ -423,28 +452,23 @@ impl RemoteManager {
     ) -> Result<RemoteProcBridge, RpcError> {
         let conn = self.get_or_connect(remote)?;
         let cwd = if remote.localname.is_empty() { conn.hello.home.clone() } else { remote.localname.clone() };
+        #[cfg(unix)]
+        let ((out_r, out_w), (in_r, in_w), err) = bridge_pipes(separate_stderr)?;
+        #[cfg(windows)]
+        let ((out_r, out_w), (in_r, in_w), err) = bridge_pipes(self.make_pipe, separate_stderr)?;
+        let spawn = procs::spawning(&self.procs, &conn.key);
         let (proc_id, remote_pid, tty_name) = match conn.call(Request::ProcSpawn {
             program, args, cwd, env, pty, separate_stderr,
         })? {
             Response::ProcSpawned { proc_id, pid, tty_name } => (proc_id, pid, tty_name),
             other => return Err(RpcError::new(ErrorCode::Io, format!("unexpected spawn reply: {other:?}"))),
         };
-        let (out_r, out_w) = make_cloexec_pipe()?;
-        let (in_r, in_w) = make_cloexec_pipe()?;
-        let (err_r, err_w) = if separate_stderr {
-            let (r, w) = make_cloexec_pipe()?;
-            (Some(r), Some(File::from(w)))
-        } else {
-            (None, None)
-        };
+        let (err_r, err_w) = err.map_or((None, None), |(r, w)| (Some(r), Some(File::from(w))));
         let conn_key = conn.key.clone();
-        self.procs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                (conn_key.clone(), proc_id),
-                ProcPipeSink { stdout_tx: Some(File::from(out_w)), stderr_tx: err_w, exit_status: None },
-            );
+        if let Err(error) = spawn.claim(proc_id, File::from(out_w), err_w) {
+            let _ = conn.fire_and_forget(Request::ProcSignal { proc_id, signal: KILL });
+            return Err(RpcError::from_io(&error));
+        }
         spawn_stdin_forwarder(Arc::clone(&conn), proc_id, in_r);
         Ok(RemoteProcBridge {
             conn_key, proc_id, remote_pid, tty_name, stdout_read: out_r, stdin_write: in_w, stderr_read: err_r,
@@ -474,13 +498,7 @@ impl RemoteManager {
     }
 
     pub fn take_proc_exit(&self, conn_key: &str, proc_id: u64) -> Option<(Option<i32>, Option<i32>)> {
-        let mut guard = self.procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (conn_key.to_owned(), proc_id);
-        let done = guard.get(&key).and_then(|s| s.exit_status);
-        if done.is_some() {
-            guard.remove(&key);
-        }
-        done
+        procs::take_exit(&self.procs, &(conn_key.to_owned(), proc_id))
     }
 
     pub fn drain_watch_events(&self) -> Vec<QueuedWatchEvent> {
@@ -524,9 +542,34 @@ impl RemoteManager {
     }
 }
 
+/// SIGKILL's number, which the remote agent reads.
+#[cfg(unix)]
+const KILL: i32 = rustix::process::Signal::KILL.as_raw();
+#[cfg(windows)]
+const KILL: i32 = 9;
+
+#[cfg(unix)]
 fn make_cloexec_pipe() -> Result<(OwnedFd, OwnedFd), RpcError> {
-    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-        .map_err(|e| RpcError::from_io(&io::Error::from(e)))
+    crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))
+}
+
+type Pipe = (OwnedFd, OwnedFd);
+
+/// A bridged process's local pipes, as Unix's below, by MAKE.
+#[cfg(windows)]
+fn bridge_pipes(make: MakePipe, separate_stderr: bool) -> Result<(Pipe, Pipe, Option<Pipe>), RpcError> {
+    let make = |ours_reads| make(ours_reads).map_err(|e| RpcError::from_io(&e));
+    let err = if separate_stderr { Some(make(true)?) } else { None };
+    let (ours, theirs) = make(false)?;
+    Ok((make(true)?, (theirs, ours), err))
+}
+
+/// A bridged process's local pipes: its output, its input and, when it is
+/// kept apart, its stderr.
+#[cfg(unix)]
+fn bridge_pipes(separate_stderr: bool) -> Result<(Pipe, Pipe, Option<Pipe>), RpcError> {
+    let err = if separate_stderr { Some(make_cloexec_pipe()?) } else { None };
+    Ok((make_cloexec_pipe()?, make_cloexec_pipe()?, err))
 }
 
 fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
@@ -552,22 +595,8 @@ fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
 
 fn handle_remote_event(conn_key: &str, ev: Event, procs: &ProcTable, watches: &WatchQueue) {
     match ev {
-        Event::ProcOutput { proc_id, stderr, data } => {
-            let mut guard = procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(sink) = guard.get_mut(&(conn_key.to_owned(), proc_id)) {
-                let target = if stderr { sink.stderr_tx.as_mut().or(sink.stdout_tx.as_mut()) } else { sink.stdout_tx.as_mut() };
-                if let Some(file) = target {
-                    let _ = file.write_all(&data);
-                }
-            }
-        }
-        Event::ProcExit { proc_id, exit_code, signal } => {
-            let mut guard = procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(sink) = guard.get_mut(&(conn_key.to_owned(), proc_id)) {
-                sink.stdout_tx = None;
-                sink.stderr_tx = None;
-                sink.exit_status = Some((exit_code, signal));
-            }
+        Event::ProcOutput { proc_id, .. } | Event::ProcExit { proc_id, .. } => {
+            procs::deliver(procs, &(conn_key.to_owned(), proc_id), ev);
         }
         Event::WatchEvent { watch_id, path, kind, renamed_to } => {
             watches

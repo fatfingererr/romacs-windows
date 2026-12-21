@@ -3,15 +3,22 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as OwnedFd;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::NamedColor;
+#[cfg(unix)]
 use romacs_keeper::spawn::{self, End, Spec};
-use romacs_record::{Decoder, Hello, Writer, channel, record};
+#[cfg(unix)]
+use romacs_record::channel;
+use romacs_record::{Decoder, Hello, Writer, record};
 use romacs_vm::{
     KITTY_DISAMBIGUATE, KITTY_REPORT_ALL_KEYS, KITTY_REPORT_ALTERNATE, KITTY_REPORT_EVENTS, KITTY_REPORT_TEXT,
     TerminalAttachStatus, TerminalBatch, TerminalCursorShape, TerminalHost, TerminalInputState, TerminalPublication,
@@ -20,6 +27,8 @@ use romacs_vm::{
 
 use crate::host_wait::HostWake;
 use super::commands::Commands;
+#[cfg(windows)]
+use super::pipes_windows::{self as channel, Stream as UnixStream};
 use super::projection::Projection;
 use super::proto::{self, Damage, Incoming, State, kind};
 use super::wire_sideband::{CommandMarks, SideState};
@@ -99,7 +108,13 @@ struct Shared {
     attach_error: Option<String>,
 }
 
-struct Owned(Option<spawn::Child>);
+/// The helper's process.
+#[cfg(unix)]
+type Child = spawn::Child;
+#[cfg(windows)]
+type Child = Arc<romacs_vm::host::Helper>;
+
+struct Owned(Option<Child>);
 
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -254,14 +269,25 @@ impl Reader {
     }
 }
 
+#[cfg_attr(windows, expect(unused_variables, reason = "no pty goes to a helper on Windows"))]
 fn handshake(
     control: &UnixStream,
     pty: Option<OwnedFd>,
     columns: u16,
     rows: u16,
 ) -> Result<(UnixStream, Decoder, u16), String> {
+    // The pipes the helper was started with are its conversation.
+    #[cfg(windows)]
+    let ours = control.try_clone().map_err(|e| format!("Terminal pipes failed: {e}"))?;
+    #[cfg(unix)]
     let (ours, theirs) = UnixStream::pair().map_err(|e| format!("Terminal socket pair failed: {e}"))?;
+    #[cfg(unix)]
     channel::send_all(control, b"c", &[theirs.as_fd()]).map_err(|e| format!("Terminal helper control send failed: {e}"))?;
+    // On macOS a socket whose sender closes it while it is in flight can
+    // reach the helper already at end of file (XNU's collection of in-flight
+    // descriptors), so THEIRS stays open until the helper's hello shows it
+    // arrived.
+    #[cfg(target_os = "linux")]
     drop(theirs);
     let mut wire = Vec::new();
     Hello { epoch: 0, pid: std::process::id(), classes: vec![proto::session_class()] }
@@ -280,6 +306,8 @@ fn handshake(
             Err(e) => return Err(format!("Terminal helper handshake read failed: {e}")),
         }
     };
+    #[cfg(target_os = "macos")]
+    drop(theirs);
     let helper = Hello::read(&hello).map_err(|e| format!("Invalid terminal helper hello: {e}"))?;
     let version = romacs_record::hello::agree(&proto::session_class(), &helper.classes)
         .version()
@@ -287,8 +315,13 @@ fn handshake(
     ours.set_read_timeout(None).map_err(|e| format!("Terminal socket config failed: {e}"))?;
     let mut open = Vec::new();
     record::encode(0, proto::CLASS, kind::OPEN, &Writer::default().u16(columns).u16(rows).finish(), &mut open);
+    #[cfg(windows)]
+    (&ours).write_all(&open).map_err(|e| format!("Terminal open send failed: {e}"))?;
+    #[cfg(unix)]
     let master: Vec<_> = pty.iter().map(AsFd::as_fd).collect();
+    #[cfg(unix)]
     channel::send_all(&ours, &open, &master).map_err(|e| format!("Terminal open send failed: {e}"))?;
+    #[cfg(unix)]
     drop(pty);
     Ok((ours, decoder, version))
 }
@@ -317,7 +350,9 @@ fn spawn_session_reader(
             guard.attach_state = TerminalAttachStatus::Connected;
             drop(guard);
             commands.connect(writer_stream);
-            read_loop(id, stream, &mut decoder, &shared, &pending, &commands);
+            read_loop(id, &stream, &mut decoder, &shared, &pending, &commands);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            drop(stream);
         } else {
             commands.fail();
             mark_attach_failed(id, "Failed to clone terminal socket".into(), &shared, &pending);
@@ -330,7 +365,7 @@ fn spawn_session_reader(
 
 fn read_loop(
     id: u64,
-    stream: UnixStream,
+    stream: &UnixStream,
     decoder: &mut Decoder,
     shared: &Mutex<Shared>,
     pending: &PendingSessions,
@@ -349,12 +384,11 @@ fn read_loop(
                 Err(_) => break 'read,
             }
         }
-        match channel::receive(&stream, &mut buffer, &mut Vec::new()) {
+        match channel::receive(stream, &mut buffer, &mut Vec::new()) {
             Ok(count @ 1..) => decoder.push(&buffer[..count]),
             _ => break,
         }
     }
-    let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
 fn mark_attach_failed(id: u64, error: String, shared: &Mutex<Shared>, pending: &PendingSessions) {
@@ -375,6 +409,8 @@ fn mark_gone(id: u64, shared: &Mutex<Shared>, pending: &PendingSessions) {
     pending.mark(id);
 }
 
+/// This process's umask, for the helper's, from /proc/self/status.
+#[cfg(target_os = "linux")]
 fn umask() -> u32 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -382,6 +418,22 @@ fn umask() -> u32 {
         .unwrap_or(0o022)
 }
 
+/// This process's umask, for the helper's: macOS has no /proc, so it is
+/// read as romacs-vm reads it there.
+#[cfg(target_os = "macos")]
+fn umask() -> u32 { romacs_vm::host::umask().unwrap_or(0o022) }
+
+/// End a helper that has not ended by itself two seconds after its session.
+#[cfg(windows)]
+fn reap(child: Child) {
+    std::thread::spawn(move || {
+        if !child.ended(Duration::from_secs(2)) {
+            child.kill();
+        }
+    });
+}
+
+#[cfg(unix)]
 fn reap(child: spawn::Child) {
     std::thread::spawn(move || {
         for _ in 0..40 {
@@ -398,8 +450,9 @@ fn reap(child: spawn::Child) {
 
 fn default_program() -> std::path::PathBuf {
     let own = std::env::current_exe().unwrap_or_default();
-    let beside = |dir: Option<&std::path::Path>| dir.map(|d| d.join("romacs-vm-gui")).filter(|h| h.is_file());
-    let host = if own.file_name().is_some_and(|n| n == "romacs-vm-gui") {
+    let name = format!("romacs-vm-gui{}", std::env::consts::EXE_SUFFIX);
+    let beside = |dir: Option<&std::path::Path>| dir.map(|d| d.join(&name)).filter(|h| h.is_file());
+    let host = if own.file_name().is_some_and(|n| n == name.as_str()) {
         None
     } else {
         beside(own.parent()).or_else(|| beside(own.parent().and_then(std::path::Path::parent)))
@@ -522,6 +575,18 @@ impl Service {
 }
 
 impl TerminalHost for Service {
+    #[cfg(windows)]
+    fn create(&mut self, shell: &str, directory: &str, columns: u16, rows: u16) -> Result<u64, String> {
+        if columns < 2 || rows == 0 {
+            return Err("Terminal dimensions require at least two columns and one row".into());
+        }
+        let (helper, input, output) = romacs_vm::host::start_helper(&self.program, &["--terminal-helper", shell], directory)
+            .map_err(|e| format!("Cannot start the terminal's helper {}: {e}", self.program.display()))?;
+        let helper = Arc::new(helper);
+        self.attach(UnixStream::new(output, input, Some(helper.clone())), None, columns, rows, Some(Owned(Some(helper))))
+    }
+
+    #[cfg(unix)]
     fn create(&mut self, shell: &str, directory: &str, columns: u16, rows: u16) -> Result<u64, String> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         if columns < 2 || rows == 0 {
@@ -545,6 +610,7 @@ impl TerminalHost for Service {
         self.attach(control, None, columns, rows, Some(Owned(Some(child))))
     }
 
+    #[cfg(unix)]
     fn adopt(&mut self, control: OwnedFd, pty: Option<OwnedFd>, columns: u16, rows: u16) -> Result<u64, String> {
         self.attach(UnixStream::from(control), pty, columns, rows, None)
     }
@@ -622,3 +688,8 @@ impl TerminalHost for Service {
         Ok(())
     }
 }
+
+#[cfg(windows)]
+#[cfg(test)]
+#[path = "service_tests_windows.rs"]
+mod tests;

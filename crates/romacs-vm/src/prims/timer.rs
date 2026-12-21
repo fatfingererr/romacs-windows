@@ -8,7 +8,7 @@
 //! allocation but its answer; a ripe timer runs through
 //! `lisp/vm/subprocess.el`'s `romacs--timer-run`, so `timer-event-handler`
 //! is called in Lisp, where advice and the debugger see it.
-use super::{Fault, Leaf, Next, Step, Value};
+use super::{checked_fixnum, Fault, Leaf, Next, Step, Value};
 
 use crate::known::Known;
 
@@ -17,7 +17,7 @@ fn current_idle_time(cx) {
     // timer_idleness_start_time is valid only while the command loop waits
     // idle for a key (`romacs--timer-start-idle'); a running command sees nil.
     match cx.idle_since() {
-        Some(since) => super::time::lisp_time(cx, since.elapsed().as_nanos().cast_signed()),
+        Some(since) => cx.lisp_time(since.elapsed().as_nanos().cast_signed()),
         None => Ok(Value::NIL),
     }
 }}
@@ -105,7 +105,7 @@ fn timer_set(cx: &mut Leaf<'_>, timer: Value, slot: Value, value: Value) -> Resu
 }
 
 defsubr! { name = "romacs--timer-cell", gnu = "timer.el:179", effect = Reads,
-fn timer_cell(cx, timer: Value, timers: Value, idle: Value) -> Step {
+fn timer_cell(cx, timer: Value, timers: Value, idle: Value) -> Next {
     // (memq TIMER TIMERS), TIMERS being `timer-idle-list' when IDLE else
     // `timer-list'.
     match cx.vm_mut().timer_cell(idle != Value::NIL, timers, timer) {
@@ -115,7 +115,7 @@ fn timer_cell(cx, timer: Value, timers: Value, idle: Value) -> Step {
 }}
 
 defsubr! { name = "romacs--timer-delete", gnu = "timer.el:233", effect = MutatesArgs,
-fn timer_delete(cx, timer: Value, timers: Value, idle: Value) -> Step {
+fn timer_delete(cx, timer: Value, timers: Value, idle: Value) -> Next {
     // (delq TIMER TIMERS), TIMERS being `timer-idle-list' when IDLE else
     // `timer-list': the list's new head.
     let idle = idle != Value::NIL;
@@ -129,18 +129,14 @@ fn timer_delete(cx, timer: Value, timers: Value, idle: Value) -> Step {
     Ok(Step::Done(head))
 }}
 
-/// Nanoseconds of DURATION, saturated.
-fn nanos_of(duration: std::time::Duration) -> i64 {
-    i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+/// Timer distances saturate by magnitude, even before the epoch.
+fn timer_nanos(nanos: i128) -> i64 {
+    let magnitude = i64::try_from(nanos.unsigned_abs()).unwrap_or(i64::MAX);
+    if nanos < 0 { -magnitude } else { magnitude }
 }
 
-/// The nanoseconds since the epoch, as `current-time` reads them.
 fn now_nanos() -> i64 {
-    // The host's clock, which a world build pins.
-    match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => nanos_of(duration),
-        Err(error) => -nanos_of(error.duration()),
-    }
+    timer_nanos(super::time_value::now_nanos())
 }
 
 /// NANOS as float seconds, as Lisp times are.
@@ -200,7 +196,7 @@ fn choose(cx: &Leaf<'_>, ordinary: Option<(Value, i64)>, idle: Option<(Value, i6
     // each clock read only for a list with one.
     let head = |(timer, time): (Value, i64), clock: i64| (timer, time <= clock, clock.saturating_sub(time).saturating_abs());
     let ordinary = ordinary.map(|first| head(first, now_nanos()));
-    let idle = idle.map(|first| head(first, cx.idle_since().map_or(0, |since| nanos_of(since.elapsed()))));
+    let idle = idle.map(|first| head(first, cx.idle_since().map_or(0, |since| timer_nanos(since.elapsed().as_nanos().cast_signed()))));
     let chosen = match (ordinary, idle) {
         (None, None) => return Due::Never,
         (Some(timer), None) | (None, Some(timer)) => timer,
@@ -250,23 +246,19 @@ pub(crate) fn next_deadline(cx: &mut Leaf<'_>) -> Result<Option<i64>, Fault> {
 /// DUE as the Lisp waits take it: 0 when ripe, else seconds, or nil.
 fn delay(cx: &mut Leaf<'_>, due: Due) -> Result<Value, Fault> {
     Ok(match due {
-        Due::Ripe(_) => integer(0)?,
+        Due::Ripe(_) => checked_fixnum(0)?,
         Due::In(nanos) => float_seconds(cx, nanos),
         Due::Never => Value::NIL,
     })
 }
 
-fn integer(n: i64) -> Result<Value, Fault> {
-    Value::integer(n).map_err(Fault::Error)
-}
-
 defsubr! { name = "romacs--timer-time", gnu = "keyboard.c:4735", effect = Reads,
-fn timer_time(cx, timer: Value) {
+fn timer_time(cx, timer: Value) -> Value {
     // decode_timer, as seconds: when TIMER fires, or nil.
-    Ok(match decode_timer(cx, timer) {
+    match decode_timer(cx, timer) {
         Some(nanos) => float_seconds(cx, nanos),
         None => Value::NIL,
-    })
+    }
 }}
 
 defsubr! { name = "romacs--timer-next", gnu = "keyboard.c:4763", effect = Reads,
@@ -303,7 +295,7 @@ const ORDINARY: usize = 2;
 const TIMERS: usize = 3;
 
 defsubr! { name = "romacs--timer-check", gnu = "keyboard.c:4851", effect = Global,
-fn timer_check(cx) -> Step {
+fn timer_check(cx) -> Next {
     // keyboard.c timer_check: run every ripe timer, idle ones only while
     // Emacs is idle; answer the seconds until the next, or nil. Once the
     // pass has run `romacs-timer-pass-budget' and input is pending, it
@@ -312,22 +304,18 @@ fn timer_check(cx) -> Step {
 }}
 
 defsubr! { name = "romacs--timer-run-ripe", gnu = "keyboard.c:4851", effect = Global,
-fn timer_run_ripe(cx) -> Step {
+fn timer_run_ripe(cx) -> Next {
     // One ripe timer of the live lists, run as a host turn of its own
     // (`Vm::run_timer_turn`): t once it has run, nil when none is ripe.
     let (timers, idle_timers) = live_lists(cx)?;
     let Due::Ripe(timer) = choose_live(cx, timers, idle_timers) else { return Ok(Step::Done(Value::NIL)) };
     let f = cx.known_symbol(Known::RomacsTimerRun);
     let args = cx.step_vec(&[timer]);
-    Ok(Step::Call { f, args, then: ran_ripe, saved: Vec::new() })
+    Ok(Step::Call { f, args, then: super::RETURN_TRUE, saved: Vec::new() })
 }}
 
-fn ran_ripe(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::TRUE))
-}
-
 defsubr! { name = "romacs--timer-check-idle", gnu = "keyboard.c:2830", effect = Global,
-fn timer_check_idle(cx) -> Step {
+fn timer_check_idle(cx) -> Next {
     // What keyboard.c read_char does before it blocks for a command key
     // with no time limit: start idling, reach a safe point (what
     // collections left pending runs here, unless this wait is reached
@@ -359,10 +347,10 @@ fn pass(cx: &mut Leaf<'_>, idle_form: bool) -> Next {
         Due::Ripe(timer) => timer,
         due => return answer(cx, idle_form, false, due),
     };
-    let start = integer(now_nanos() / 1000)?;
+    let start = checked_fixnum(now_nanos() / 1000)?;
     let mut saved = cx.step_vec(&[start, if idle_form { Value::TRUE } else { Value::NIL }, Value::NIL]);
     saved.extend(members(cx, timers));
-    saved[ORDINARY] = integer(i64::try_from(saved.len() - TIMERS).unwrap_or(i64::MAX))?;
+    saved[ORDINARY] = checked_fixnum(i64::try_from(saved.len() - TIMERS).unwrap_or(i64::MAX))?;
     saved.extend(members(cx, idle_timers));
     Ok(run(cx, first, saved))
 }
@@ -391,7 +379,7 @@ fn ran(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
             return answer(cx, idle_form, true, Due::Ripe(Value::NIL));
         }
     }
-    let ordinary = saved[ORDINARY].integer_value().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let ordinary = saved[ORDINARY].index_value().unwrap_or(0);
     let (timers, idle_timers) = saved[TIMERS..].split_at(ordinary);
     match choose(cx, earliest(cx, timers.iter().copied()), earliest(cx, idle_timers.iter().copied())) {
         Due::Ripe(timer) => {
@@ -419,9 +407,9 @@ fn micros(cx: &Leaf<'_>, seconds: Value) -> Result<i64, Fault> {
 }
 
 defsubr! { name = "romacs--timer-start-idle", gnu = "keyboard.c:4695", effect = Global,
-fn timer_start_idle(cx) -> Step {
+fn timer_start_idle(cx) -> Next {
     match start_idle(cx)? {
-        Some(redefined) => Ok(Step::Call { f: redefined, args: Vec::new(), then: started, saved: Vec::new() }),
+        Some(redefined) => Ok(Step::Call { f: redefined, args: Vec::new(), then: super::RETURN_NIL, saved: Vec::new() }),
         None => Ok(Step::Done(Value::NIL)),
     }
 }}
@@ -441,23 +429,18 @@ pub(crate) fn start_idle(cx: &mut Leaf<'_>) -> Result<Option<Value>, Fault> {
     Ok(None)
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "a continuation's signature")]
-fn started(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
-}
-
 defsubr! { name = "romacs--timer-stop-idle", gnu = "keyboard.c:4706", effect = Global,
-fn timer_stop_idle(cx) {
+fn timer_stop_idle(cx) -> Value {
     cx.set_idle_since(None);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "romacs--set-idle", gnu = "keyboard.c:4695", effect = Global,
-fn set_idle(cx, idle: Value) {
+fn set_idle(cx, idle: Value) -> Value {
     // The state timer_start_idle (IDLE non-nil) and timer_stop_idle set,
     // with no idle timer rearmed.
     cx.set_idle_since((idle != Value::NIL).then(crate::host::monotonic));
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "internal-timer-start-idle", gnu = "timer.el:578", effect = Global,
@@ -470,7 +453,7 @@ fn internal_timer_start_idle(cx) {
 /// Clear the triggered flag of each timer of `timer-idle-list`.
 fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
     let mut list = cx.known_value(Known::TimerIdleList)?.unwrap_or(Value::NIL);
-    let first_slot = integer(0)?;
+    let first_slot = checked_fixnum(0)?;
     while let Some((timer, rest)) = cx.pair(list) {
         // timer.el's `timerp': a vector of 10.
         if cx.vector_slots(timer).is_some_and(|fields| fields.len() == 10 && fields[0] != Value::NIL) {
@@ -484,6 +467,16 @@ fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use crate::Vm;
+
+    #[test]
+    fn timer_distances_fit_on_both_sides_of_the_epoch() {
+        let limit = i128::from(i64::MAX);
+        for distance in [0, 1, limit - 1, limit, limit + 1, i128::MAX] {
+            let ticks = i64::try_from(distance).unwrap_or(i64::MAX);
+            assert_eq!(super::timer_nanos(distance), ticks);
+            assert_eq!(super::timer_nanos(-distance), -ticks);
+        }
+    }
 
     fn printed(vm: &mut Vm, source: &str) -> String {
         let value = vm.eval_source_raw(source).unwrap();

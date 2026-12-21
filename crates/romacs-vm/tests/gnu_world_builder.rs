@@ -1,4 +1,5 @@
 //! The GNU test executable's world builder and its cold-store regression.
+#![cfg(unix)] // world images
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 

@@ -12,7 +12,13 @@
 //! outlives the arena. A block of the arena is freed into it whichever
 //! thread frees it while a pass holds it, and nothing outside the copy
 //! refers into it, so emptying it frees the copy whole.
-use super::*;
+use super::{
+    ARENA, AtomicBool, HEADER_BYTES, ImageFields, Layout, Lock, LockedOn, MAGIC,
+    Ordering, Published, ROUTE, SAVING, Slot, allocate_with, state,
+};
+#[cfg(unix)]
+use super::{AsFd, BUILD, map, reserve};
+use crate::subprocess::endpoint::{Endpoint, Held};
 
 /// The save arena's lock: its own, so a copy's steps, which allocate there
 /// alone, never wait on a thread that took the allocator's and was
@@ -31,7 +37,7 @@ impl Lock for Saving {
     }
 }
 /// Its memory file, while it is open.
-static SAVE_BACKING: std::sync::Mutex<Option<OwnedFd>> = std::sync::Mutex::new(None);
+static SAVE_BACKING: std::sync::Mutex<Option<Endpoint>> = std::sync::Mutex::new(None);
 
 /// Who holds the save arena: one pass of the whole process at a time, of
 /// any VM in it, from its open until the thread emptying it is done.
@@ -154,19 +160,16 @@ fn hold_open(emptied: bool) -> Result<(), String> {
 
 /// Map the save arena, once a session: a memory file shared at a random
 /// address in BUILD, published with its header's range.
+#[cfg(unix)]
 fn map_save() -> Result<(), String> {
     let reserve = reserve().ok_or("no room under the address-space limit")?;
-    let flags = rustix::fs::MemfdFlags::CLOEXEC;
-    // HOST(rustix::file, pure): in-process memory: the save arena's memory file, which no other process
-    // sees; no Lisp value depends on it
-    let fd = rustix::fs::memfd_create(c"romacs-save-arena", flags).map_err(|e| format!("save arena: {e}"))?;
+    let fd = super::sys::memory_file(c"romacs-save-arena").map_err(|e| format!("save arena: {e}"))?;
     // HOST(rustix::file, pure): in-process memory: sizing the save arena's memory file
     rustix::fs::ftruncate(&fd, reserve as u64).map_err(|e| format!("save arena: {e}"))?;
     let mut locked = LockedOn::<Saving>::take();
     for _ in 0..8 {
         let mut random = [0u8; size_of::<usize>()];
-        // HOST(rustix::query, pure): a random address for the save arena; no Lisp value depends on it
-        if rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty()) != Ok(random.len()) {
+        if !super::sys::random(&mut random) {
             break;
         }
         let base = map::base_in(BUILD.0, BUILD.1, reserve, usize::from_ne_bytes(random));
@@ -182,6 +185,13 @@ fn map_save() -> Result<(), String> {
         }
     }
     Err("save arena: no range in the window".into())
+}
+
+/// Map the save arena: nothing on Windows does yet. A pass is refused before
+/// it asks, where the heap is no arena (`hold_open`).
+#[cfg(windows)]
+fn map_save() -> Result<(), String> {
+    Err("save arena: not available on Windows yet".into())
 }
 
 /// End a pass's hold on the save arena, called once by the pass that
@@ -223,11 +233,7 @@ const PIECE: usize = 32 << 20;
 fn drop_pages(from: usize, to: usize) -> bool {
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return false };
-    let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-    (from..to).step_by(PIECE).all(|at| {
-        // HOST(pure): in-process memory: punches holes in the save arena's memory file, which no other process sees
-        rustix::fs::fallocate(fd, punch, at as u64, PIECE.min(to - at) as u64).is_ok()
-    })
+    (from..to).step_by(PIECE).all(|at| super::sys::punch(fd.lend(), at as u64, PIECE.min(to - at) as u64).is_ok())
 }
 
 /// Write the save arena to FILE as an image with FIELDS (its length is set
@@ -243,10 +249,17 @@ pub(crate) unsafe fn write_save(file: &std::fs::File, mut fields: ImageFields) -
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return Err(std::io::Error::other("no save arena is open")) };
     let mut locked = LockedOn::<Saving>::take();
-    let Some(mut heap) = locked.heap(&SAVE_ARENA) else { return Err(std::io::Error::other("no save arena is open")) };
-    super::write::scrub(&mut heap);
-    fields.len = heap.top - heap.base;
+    let Some(mut heap) = locked.heap(&SAVE_ARENA) else {
+        drop(locked);
+        return Err(std::io::Error::other("no save arena is open"));
+    };
+    super::write::scrub(&mut heap, fd.lend());
+    let Some(len) = super::write::padded_len(&mut heap) else {
+        drop(locked);
+        return Err(std::io::Error::other("arena image reaches its reservation limit"));
+    };
+    fields.len = len;
     heap.image = fields;
     drop(locked);
-    super::write::copy_extents(fd.as_fd(), file.as_fd(), fields.len).map(|()| fields.len)
+    super::write::copy_extents(fd.lend(), file, fields.len).map(|()| fields.len)
 }

@@ -4,16 +4,17 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Base layer (Layer 0) of the `romacs-agent' DAG:
-;;   core -> drivers -> providers -> transport -> journal -> romacs-agent.
-;; Owns the `romacs-agent' customization group and core options, the
-;; `romacs-agent' struct, session registry tables and pure predicates,
-;; observer-deferral primitives, and low-level path, UUID and JSON helpers.
+;; Session records, provider settings, the session registry and basic
+;; predicates. Hooks run through `romacs-agent--run-hook' so accepting
+;; a draft can postpone observers until the session is consistent.
+;; The package entry point is romacs-agent.el.
 
 ;;; Code:
 (require 'cl-lib)
 (require 'json)
 (require 'romacs-mcp)
+
+(declare-function romacs--children-outlive-p "crates/romacs-vm/src/prims/system_process.rs" ())
 
 (defgroup romacs-agent nil
   "Agent sessions in Romacs."
@@ -258,24 +259,15 @@ called from a timer, so none is lost."
         (while rest (romacs-agent--call-guarded "an observer" (pop rest)))
       (when rest (run-at-time 0 nil #'romacs-agent--run-held rest)))))
 
-(defvar romacs-agent--summaries (make-hash-table :test #'equal)
-  "Each session's summary as last made (`romacs-agent-summary'), by id:
-\(STAMP KNOWN . SUMMARY), STAMP what it was made from, KNOWN whether its
-parent was known.  Dropped when a fact of
-the session changes (`romacs-agent--summary-stale'), and made again when
-next read.")
-
-(defun romacs-agent--summary-stale (id)
-  "Session ID's summary no longer says it: made again when next read."
-  (remhash id romacs-agent--summaries))
-
-(defcustom romacs-agent-approval-policy 'allow
-  "What Romacs answers when a harness asks to run a tool: `allow', every
-tool call, at once, the user never asked (full permissions, as T3 Code's
-full access), whatever permission mode the harness was started in; `ask',
-the user is asked.  What only the user can answer (a question, a plan to
-approve) always comes to the user."
-  :type '(choice (const :tag "Allow every tool call" allow) (const :tag "Ask" ask))
+(defcustom romacs-agent-approval-policy 'ask
+  "What Romacs answers when a harness asks to run a tool: `ask' (until the
+user sets this: so with -Q, or an init that failed first), the user is asked;
+`allow', every tool call, at once, unasked (as T3 Code's full access), in any
+permission mode, but in a run its records say asks: one launched asking, held
+by an editor that asks (`romacs-agent--policy'), or taking up a turn that
+asked.  A question or a plan is always the user's.  Neither is a
+sandbox: what a harness's own settings allow it runs without asking Romacs."
+  :type '(choice (const :tag "Ask" ask) (const :tag "Allow every tool call" allow))
   :group 'romacs-agent)
 
 (defvar romacs-agent-input-functions nil
@@ -374,10 +366,22 @@ started: a request repeated after a lost reply finds its session.")
 (defvar romacs-agent--children (make-hash-table :test #'equal)
   "A session's id to the sessions delegated from it.")
 
+(defvar romacs-agent--contacts (make-hash-table :test #'eq :weakness 'key)
+  "Root session to (DRAFT-ID . PEER-ID) for one user-requested message.
+Only a live draft write grants permission.  Replaying events never does.")
+
 (defvar romacs-agent-requested-functions nil
   "Functions called with a parent's id and a client request id for the id
 of the session it started so, when no loaded session is indexed by them:
 one a start left a row (`romacs-agent-store-requested').")
+
+(defun romacs-agent-context-percent (session)
+  "Integer context usage percentage for SESSION, or nil when unknown."
+  (when-let* ((session)
+              (used (romacs-agent-context-used session))
+              (window (or (plist-get (romacs-agent-driver-state session) :window) (romacs-agent-context-window session)))
+              ((and (numberp used) (numberp window) (> window 0))))
+    (min 100 (max 0 (round (* 100.0 (/ (float used) window)))))))
 
 (defun romacs-agent-sessions ()
   "Every known session, newest first."
@@ -469,18 +473,6 @@ the user, not a tool call to approve."
 (defun romacs-agent--set-questions (session questions)
   (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :questions questions)))
 
-(defun romacs-agent--user-answers-p (session id)
-  "Whether SESSION's request ID is its user's to answer: any under a
-policy but `allow', else one its run asks (`romacs-agent-asks')."
-  (or (not (eq romacs-agent-approval-policy 'allow)) (member id (romacs-agent-asks session))))
-
-(defun romacs-agent--auto-answer-p (_session event)
-  "Whether Romacs answers a session's approval EVENT itself: a tool call,
-under the `allow' policy, in plan mode as out of it (plan mode is the
-harness's own).  A plan presented or a question is the user's to answer."
-  (and (eq romacs-agent-approval-policy 'allow)
-       (not (plist-get event :user)) (not (plist-get event :plan))))
-
 (defun romacs-agent--live-p (session)
   "Whether SESSION's records are its live ones: the registered session,
 its replay over.  A copy drawn again, or a replay, answers nothing."
@@ -493,24 +485,38 @@ live records (a redraw, a parent's wake, a manifest write) waits for its
 end, `romacs-agent-caught-up-functions', and is done once then."
   (and (process-live-p (romacs-agent-connection session)) (not (romacs-agent-caught-up session))))
 
-(defvar romacs-agent--recovering-ends (make-hash-table :test #'eq :weakness 'key)
-  "Sessions whose older turn ends owed their parent are still being read
-back from their journal (`romacs-agent--recover-owed-ends').")
-
-(defun romacs-agent--recovering-ends-p (session)
-  "Whether SESSION's older owed turn ends are still being read back: its
-ends wait to go to its parent till they are all there, in order."
-  (and (gethash session romacs-agent--recovering-ends) t))
-
 ;;;###autoload
 (progn
   (defun romacs-agent--state-root ()
     "Return the root directory for persisted agent session state."
     (expand-file-name "romacs/agents/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))
 
+  (defun romacs-agent--local-sockets-p ()
+    "Whether this system makes local sockets, which Romacs's tools reach the
+editor through and a detached supervisor listens on (on Windows named
+pipes in their place, `romacs-mcp-endpoint-family').  Without them no Romacs tool is offered to a
+harness.  How a supervisor runs is `romacs-agent-host-supervision''s."
+    (featurep 'make-network-process '(:family local)))
+
+  (defun romacs-agent--xdg-runtime-dir ()
+    "XDG_RUNTIME_DIR, or nil when it is unset or empty: the XDG rules read
+an empty one as unset, and it would name the current directory."
+    (let ((dir (getenv "XDG_RUNTIME_DIR")))
+      (and dir (not (string-empty-p dir)) dir)))
+
   (defun romacs-agent--runtime-root ()
-    "Return the runtime directory for live agent sockets."
-    (expand-file-name "romacs/agents/" (or (getenv "XDG_RUNTIME_DIR") (format "/tmp/romacs%d" (user-uid)))))
+    "Return the runtime directory for live agent sockets: under
+XDG_RUNTIME_DIR, else /tmp/romacsUID, and on Windows, which has neither
+of the two, this user's own local application data.  A socket's whole
+name has at most 107 bytes (`romacs-agent--check-socket-names'), and HOME
+may be long, so it is not under HOME (a pipe's file has no limit).  Where Windows names no such
+directory, or this system makes no local socket, it is beside the state
+\(never inside it, where each directory is a session's)."
+    (let* ((windows (eq system-type 'windows-nt))
+           (base (or (romacs-agent--xdg-runtime-dir)
+                     (if windows (getenv "LOCALAPPDATA") (and (romacs-agent--local-sockets-p) (format "/tmp/romacs%d" (user-uid)))))))
+      (if base (expand-file-name "romacs/agents/" base)
+        (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))))
 
   (defun romacs-agent--marks-dir ()
     "Return the directory holding agent obligation marks."
@@ -519,6 +525,19 @@ ends wait to go to its parent till they are all there, in order."
   (defun romacs-agent--mark-files (dir &optional count)
     "List up to COUNT obligation mark names in DIR, or all if COUNT is nil."
     (directory-files dir nil "\\`[0-9a-f]" count count)))
+
+;; What waits on a session is marked in one directory, a file a mark, so
+;; a start knows which to load by listing it: never a session's own
+;; directory, however many sessions are recorded.
+
+(defun romacs-agent-mark (id kind on)
+  "Mark that KIND waits on the session ID names, ON, or no longer."
+  (let ((file (expand-file-name (format "%s.%s" id kind) (romacs-agent--marks-dir))))
+    (if on
+        (unless (file-exists-p file)
+          (make-directory (file-name-directory file) t)
+          (write-region "" nil file nil 'silent))
+      (when (file-exists-p file) (delete-file file)))))
 
 (defun romacs-agent--short (id) (substring id 0 (min 8 (length id))))
 
@@ -533,7 +552,7 @@ form, readable, and a digest of all of it, since ids made close together
 runtime directory, named by ID alone.  Never read from a record: a copy
 of the state under another runtime directory reaches no supervisor
 outside it."
-  (expand-file-name (concat (romacs-agent--key id) "/host.sock") (romacs-agent--runtime-root)))
+  (expand-file-name (concat (romacs-agent--key id) "/host" romacs-mcp-endpoint-suffix) (romacs-agent--runtime-root)))
 
 (defun romacs-agent--program (name)
   "Romacs's own program NAME, beside the running binary, else on PATH,
@@ -541,14 +560,66 @@ else NAME (`romacs-agent--check-companions' refuses that first)."
   (or (romacs-agent--found-program name) name))
 
 (defun romacs-agent--found-program (name)
-  (let ((beside (expand-file-name name invocation-directory)))
-    (if (file-executable-p beside) beside (executable-find name))))
+  "Romacs's own program NAME, beside the running binary, else on PATH: by
+NAME and each of `exec-suffixes' (`.exe' on Windows), or nil."
+  (or (locate-file name (list invocation-directory) exec-suffixes #'file-executable-p)
+      (executable-find name)))
+
+(defcustom romacs-agent-host-supervision (if (eq system-type 'windows-nt) 'child 'detached)
+  "How a session's supervisor (`romacs-agent-host') runs.
+`detached': it outlives this editor, a transient user unit or its own
+session, and is attached on its local socket.  `child': it is this
+editor's child, attached on its stdin and stdout, and ends with the
+editor: the default on Windows.  A supervisor launched keeps the value
+it had then, kept in its session's record too; a change applies to those
+launched after, a session's next one among them.  On Windows, whose
+processes are not listed yet, no idle harness is put to sleep by itself:
+a detached one runs until it is stopped."
+  :type '(choice (const :tag "Detached (outlives the editor)" detached)
+                 (const :tag "This editor's child" child))
+  :group 'romacs-agent)
+
+(defun romacs-agent--detached-p (&optional session)
+  "Whether SESSION's supervisor runs detached, to outlive this editor and
+be attached on its socket: as its launch recorded (`:supervision' in its
+options, `romacs-agent--launch', kept in its manifest), else, none
+launched yet, as `romacs-agent-host-supervision' says now.  Else it is
+this editor's child, spoken to on its stdin and stdout
+\(`romacs-agent--start-child'), and ends with it."
+  (eq (or (and session (plist-get (romacs-agent-options session) :supervision)) romacs-agent-host-supervision)
+      'detached))
+
+(defun romacs-agent--check-supervision ()
+  "Signal a `user-error' unless `romacs-agent-host-supervision' is a way
+this system can run a supervisor: never another, never silently."
+  (pcase romacs-agent-host-supervision
+    ('child nil)
+    ('detached
+     (cond ((not (romacs-agent--local-sockets-p))
+            (user-error "A detached supervisor needs local sockets, which this system lacks: set `romacs-agent-host-supervision' to `child'"))
+           ((not (romacs--children-outlive-p))
+            (user-error "A detached supervisor would end with this Romacs, as whatever started it ends all it started: start Romacs by itself, or set `romacs-agent-host-supervision' to `child'"))))
+    (value (user-error "`romacs-agent-host-supervision' is %S: `detached' or `child'" value))))
+
+(defun romacs-agent--check-socket-names ()
+  "Signal a `user-error' when a supervisor's socket would have a longer
+name than a local socket can (107 bytes): said here, before a session is
+made.  A pipe's file (`romacs-mcp-endpoint-family') may have any."
+  (let* ((name (romacs-agent--host-socket "00000000-0000-4000-8000-000000000000"))
+         (bytes (string-bytes (encode-coding-string (expand-file-name name) 'utf-8))))
+    (when (and (> bytes 107) (eq (romacs-mcp-endpoint-family name) 'local))
+      (user-error "Agent sockets would have names of %d bytes, and a local socket's has at most 107: set XDG_RUNTIME_DIR to a shorter directory of yours than %s"
+                  bytes (romacs-agent--runtime-root)))))
 
 (defun romacs-agent--check-companions ()
   "Signal a `user-error' unless the supervisor and the relay a session's
-harness runs are found: checked before a session is made, so a build
-without them starts nothing rather than a session that never comes up."
-  (dolist (name '("romacs-agent-host" "romacs-mcp"))
+harness runs are found, and the supervision asked for can run
+\(`romacs-agent--check-supervision'): checked before a session is made,
+so a build without them starts nothing rather than a session that never
+comes up.  Without local sockets no relay runs."
+  (romacs-agent--check-supervision)
+  (when (eq romacs-agent-host-supervision 'detached) (romacs-agent--check-socket-names))
+  (dolist (name (if (romacs-agent--local-sockets-p) '("romacs-agent-host" "romacs-mcp") '("romacs-agent-host")))
     (unless (romacs-agent--found-program name)
       (user-error "%s is neither beside %s nor on PATH: this build lacks it" name
                   (directory-file-name invocation-directory)))))
@@ -557,12 +628,6 @@ without them starts nothing rather than a session that never comes up."
   "How many times, 0.1 s apart, a new supervisor is looked for before its
 session is taken never to have started: a loaded host starts a unit
 slowly.")
-
-(defun romacs-agent--uuid ()
-  "A random version 4 UUID, as Claude Code's --session-id takes it."
-  (format "%04x%04x-%04x-4%03x-%04x-%04x%04x%04x"
-          (random 65536) (random 65536) (random 65536) (random 4096)
-          (logior #x8000 (random 16384)) (random 65536) (random 65536) (random 65536)))
 
 (defun romacs-agent--json (object)
   "OBJECT as JSON text: `json-serialize' gives UTF-8 bytes, this the
@@ -596,6 +661,20 @@ editor a write and a rename, which a loaded disk makes long."
     (with-temp-buffer
       (let ((coding-system-for-read 'utf-8)) (insert-file-contents file))
       (ignore-errors (json-parse-buffer :object-type 'hash-table :null-object nil :false-object nil)))))
+
+(defun romacs-agent--said (buffer)
+  "The last line a process wrote to BUFFER, the notice of its end left out."
+  (with-current-buffer buffer
+    (or (car (last (cl-remove-if (lambda (line) (string-match-p "\\`Process .* finished\\'" line))
+                                 (split-string (buffer-string) "\n" t "[ \t]+"))))
+        "it said nothing")))
+
+(defun romacs-agent--same-path-p (a b)
+  "Whether paths A and B refer to the same file."
+  (and (stringp a) (stringp b)
+       (or (equal (expand-file-name a) (expand-file-name b))
+           (and (file-exists-p a) (file-exists-p b)
+                (equal (file-truename a) (file-truename b))))))
 
 (defun romacs-agent--private-directory (directory)
   (make-directory directory t)
@@ -685,15 +764,24 @@ Nonnegative values in older records acknowledge activity through that seq.")
 (defconst romacs-agent--received-limit 64
   "How many of the messages a session received it keeps to answer.")
 
-(defun romacs-agent--received (session messages)
+(defun romacs-agent--received (session messages &optional at)
   "Keep MESSAGES (`romacs-agent-make-message'), one delivery's to SESSION,
 to be answered: all of them, however many, and the latest of those
-before while `romacs-agent--received-limit' lasts."
-  (let* ((ids (mapcar (lambda (m) (plist-get m :id)) messages))
-         (earlier (cl-remove-if (lambda (m) (member (plist-get m :id) ids)) (romacs-agent-received session))))
+before while `romacs-agent--received-limit' lasts, besides every one its
+parent numbered (`romacs-agent-sent-numbered'): which its turns had, its
+parent reads by them however many others came after.  Each is stamped
+with :turn, the number of the turn that takes it: one past the turns
+SESSION has ended, as its `turns' counts them; and :at, AT, the journal
+seq of the input record that gave them to its harness: a turn that
+ended at a later seq had them."
+  (let* ((turn (1+ (romacs-agent-turns session)))
+         (messages (mapcar (lambda (m) (plist-put (plist-put (copy-sequence m) :turn turn) :at at)) messages))
+         (ids (mapcar (lambda (m) (plist-get m :id)) messages))
+         (earlier (cl-remove-if (lambda (m) (member (plist-get m :id) ids)) (romacs-agent-received session)))
+         (room (- romacs-agent--received-limit (length messages))))
     (setf (romacs-agent-received session)
           (append (reverse messages)
-                  (seq-take earlier (max 0 (- romacs-agent--received-limit (length messages))))))))
+                  (cl-remove-if-not (lambda (m) (or (plist-get m :number) (>= (cl-decf room) 0))) earlier)))))
 
 (defun romacs-agent-received-message (session id)
   "The message SESSION received under ID (`romacs-agent-make-message'), or nil."
@@ -707,6 +795,36 @@ supervisor) or one began and never came up (its startup unanswered),
 which is left to come up later or be stopped by hand.  Counted from the
 launch itself."
   :type 'number :group 'romacs-agent)
+
+;; A message waiting for a harness, an item of its session's `queue': the
+;; queue (romacs-agent-queue.el) admits, writes and lets go of them.
+
+(cl-defstruct (romacs-agent-item (:type list) (:copier nil)
+                                 (:constructor romacs-agent-item
+                                               (text &key images messages delivered valid (kind 'now) own token id position kept user front held)))
+  "A message waiting for its harness.  KIND says when it may go: `now', a
+steer into the turn under way as it was sent (TURN, that turn's number,
+set at admission) while that turn runs and its harness can steer it,
+else as a new turn.  A `next' item waits for a new turn unless a parked
+turn accepts it or a running turn can take delegated results.  OWN, Romacs's own
+prompt (`romacs-agent--input'), goes as a new turn through the hold whose
+TOKEN it carries.  VALID, when given, is asked as it would go: nil drops
+it.  DELIVERED is called once it is written.  IMAGES and MESSAGES as
+`romacs-agent--input' says.  One that is all data (no DELIVERED, no
+VALID, no TOKEN) is kept across a restart (`romacs-agent--keep-item'):
+ID names it, POSITION orders it, KEPT says its record is there.  FRONT:
+put ahead of what waited (`romacs-agent--enqueue-first').  USER: its user
+wrote it in a chat, theirs to change (`romacs-agent-queue-own-p').  HELD:
+the user edits it, so it and what waits behind it wait
+\(`romacs-agent-queue-hold'); `sending' from the moment the dispatcher
+takes it.  A ring keeps `sending' on disk until it can remove the
+row.  Once `written' the message is no longer theirs to change
+\(`romacs-agent--written')."
+  text images messages delivered valid kind own token turn id position kept front user held)
+
+(defvar romacs-agent-dequeued-functions nil
+  "Functions of a session and an item just taken out of its queue
+\(`romacs-agent--dequeue'): written (its `held' says `written') or not.")
 
 (defvar romacs-agent-caught-up-functions nil
   "Functions of a session whose journal's replay is over: what its records

@@ -13,3 +13,26 @@ RUST_MIN_STACK = "134217728"
 # platform library GNU links (Arch's and nixpkgs' sqlite build with 250000),
 # where its own default is 32766; packages read it from compile_options.
 SQLITE_MAX_VARIABLE_NUMBER = "250000"
+
+# Windows (MSVC) programs use the hybrid C runtime, debug builds and tests too.
+# Microsoft's compiler runtime (libcmt.lib, libvcruntime.lib) is linked in, as
+# +crt-static asks, and C built by `cc` follows it with /MT. The Universal CRT
+# is not linked in: /NODEFAULTLIB:libucrt.lib drops its static copy, and
+# ucrt.lib imports the one every Windows 10 and later has (ucrtbase.dll,
+# through the api-ms-win-crt-* sets). So no program needs Microsoft's Visual
+# C++ Redistributable, and a program and the DLLs it loads that use Windows's
+# UCRT share its descriptors, FILE streams and C environment (what _putenv
+# sets and getenv reads, copied at start; Win32's, which Rust's set_var
+# changes, is another). tools/package-release-windows refuses programs built
+# any other way. Cargo joins these flags with every matching target.*
+# rustflags, as tools/build-release-windows.ps1 adds its own; they replace a
+# [build] rustflags, and a RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS variable
+# replaces them, so a Windows build sets neither. They reach build scripts
+# and macros too, but for a --target build, whose host parts keep Rust's
+# default; a build started outside the checkout does not read this file.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = [
+    "-Ctarget-feature=+crt-static",
+    "-Clink-arg=/NODEFAULTLIB:libucrt.lib",
+    "-Clink-arg=ucrt.lib",
+]

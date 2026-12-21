@@ -4,15 +4,26 @@
 #![expect(clippy::unnecessary_wraps, reason = "Leaf process hooks return Result to match process.rs")]
 #![expect(clippy::similar_names, reason = "POSIX pid/ppid bindings mirror Emacs process-attributes")]
 #![expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "validated positive PTY dimensions and watch IDs")]
+#[cfg(unix)]
 use std::os::fd::AsFd;
 
 use romacs_remote_proto::msg::WatchEventKind;
 
 use crate::subprocess::{self as sp, Channel, Slot};
 
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Out, Value};
 
-type Out = std::result::Result<Value, Fault>;
+/// A `RemoteProcBridge` whose ends are the wait registry's.
+#[cfg(windows)]
+struct Sources {
+    conn_key: String,
+    proc_id: u64,
+    remote_pid: u32,
+    tty_name: Option<String>,
+    stdout_read: sp::endpoint::Endpoint,
+    stdin_write: sp::endpoint::Endpoint,
+    stderr_read: Option<sp::endpoint::Endpoint>,
+}
 
 fn fixnum(n: i64) -> Value {
     Value::integer(n).unwrap_or(Value::NIL)
@@ -95,32 +106,28 @@ impl Leaf<'_> {
         is_pty: bool,
         stderrproc: Value,
     ) -> Out {
+        #[cfg(windows)]
+        let bridge = self.remote_sources(bridge)?;
+        #[cfg(unix)]
         sp::set_nonblocking(bridge.stdout_read.as_fd()).map_err(|e| Fault::Error(e.to_string()))?;
+        #[cfg(unix)]
         sp::set_nonblocking(bridge.stdin_write.as_fd()).map_err(|e| Fault::Error(e.to_string()))?;
+        #[cfg(unix)]
         if let Some(ref err_fd) = bridge.stderr_read {
             sp::set_nonblocking(err_fd.as_fd()).map_err(|e| Fault::Error(e.to_string()))?;
         }
-        let filter = self.process(proc)?.get(Slot::Filter);
-        let command = self.process(proc)?.get(Slot::Command);
-        let channel = Channel {
+        self.process(proc)?;
+        let mut channel = Channel {
             infd: Some(bridge.stdout_read),
             outfd: Some(bridge.stdin_write),
-            pid: bridge.remote_pid.cast_signed(),
             remote_proc: Some((bridge.conn_key, bridge.proc_id)),
-            reading: filter != Value::TRUE && command != Value::TRUE,
             ..Channel::default()
         };
-        let run = self.sym("run");
-        self.process_mut(proc).set(Slot::Status, run);
-        if let Some(tty) = bridge.tty_name {
-            let tty_v = self.string(&tty);
-            self.process_mut(proc).set(Slot::TtyName, tty_v);
-        }
+        let run = self.intern("run");
+        let tty = bridge.tty_name.map(|name| self.string(&name));
         let p = self.process_mut(proc);
-        p.pid = i64::from(bridge.remote_pid);
-        p.alive = true;
-        p.pty_in = is_pty;
-        p.pty_out = is_pty;
+        p.set(Slot::Status, run);
+        p.started(&mut channel, i64::from(bridge.remote_pid), tty, is_pty, is_pty);
         self.attach_channel(proc, channel);
         if let Some(err_fd) = bridge.stderr_read
             && let Some(c) = self.channel_mut(stderrproc)
@@ -134,41 +141,43 @@ impl Leaf<'_> {
         Ok(proc)
     }
 
-    pub(crate) fn remote_finish_if_eof(&mut self, proc: Value) -> std::result::Result<(), Fault> {
-        let remote_id = self.channel(proc).and_then(|c| c.remote_proc.clone());
-        let Some((conn_key, proc_id)) = remote_id else { return Ok(()) };
-        let status_info = self.vm.remote.take_proc_exit(&conn_key, proc_id);
+    /// BRIDGE with its ends registered, for a wait to name.
+    #[cfg(windows)]
+    fn remote_sources(&mut self, bridge: romacs_remote::client::RemoteProcBridge) -> std::result::Result<Sources, Fault> {
+        use crate::host::proc_windows::{add_reader, add_writer};
+        Ok(Sources {
+            conn_key: bridge.conn_key, proc_id: bridge.proc_id, remote_pid: bridge.remote_pid, tty_name: bridge.tty_name,
+            stdout_read: self.source(add_reader(bridge.stdout_read), "Creating pipe")?,
+            stdin_write: self.source(add_writer(bridge.stdin_write), "Creating pipe")?,
+            stderr_read: bridge.stderr_read.map(|end| self.source(add_reader(end), "Creating pipe")).transpose()?,
+        })
+    }
+
+    pub(super) fn remote_finish_if_eof(&mut self, proc: Value) {
+        let Some((key, id)) = self.channel(proc).and_then(|c| c.remote_proc.as_ref()) else { return };
+        let status_info = self.vm.remote.take_proc_exit(key, *id);
         let (sym_name, code) = match status_info {
             Some((Some(ec), _)) => ("exit", i64::from(ec)),
             Some((None, Some(sig))) => ("signal", i64::from(sig)),
             _ => ("exit", 0),
         };
-        let sym = self.sym(sym_name);
+        let sym = self.intern(sym_name);
         let status = self.list(&[sym, fixnum(code)]);
         self.process_mut(proc).alive = false;
         self.process_mut(proc).set(Slot::Status, status);
         self.process_tick(proc);
         self.deactivate_process(proc);
-        Ok(())
     }
 
-    pub(crate) fn remote_try_signal(&mut self, proc: Value, signo: i32) -> std::result::Result<bool, Fault> {
-        let remote_id = self.channel(proc).and_then(|c| c.remote_proc.clone());
-        let Some((conn_key, proc_id)) = remote_id else { return Ok(false) };
-        let _ = self.vm.remote.signal_process(&conn_key, proc_id, signo);
-        Ok(true)
+    /// None for a local process. A failed bridge send still belongs to the bridge.
+    pub(crate) fn remote_try_signal(&self, proc: Value, signo: i32) -> Option<bool> {
+        let (key, id) = self.channel(proc)?.remote_proc.as_ref()?;
+        Some(self.vm.remote.signal_process(key, *id, signo).is_ok())
     }
 
-    pub(crate) fn remote_try_window_size(
-        &mut self,
-        proc: Value,
-        width: u16,
-        height: u16,
-    ) -> std::result::Result<Option<Value>, Fault> {
-        let remote_id = self.channel(proc).and_then(|c| c.remote_proc.clone());
-        let Some((conn_key, proc_id)) = remote_id else { return Ok(None) };
-        let ok = self.vm.remote.resize_process(&conn_key, proc_id, width, height).is_ok();
-        Ok(Some(if ok { Value::TRUE } else { Value::NIL }))
+    pub(super) fn remote_try_window_size(&self, proc: Value, width: u16, height: u16) -> Option<Value> {
+        let (key, id) = self.channel(proc)?.remote_proc.as_ref()?;
+        Some(Value::from_bool(self.vm.remote.resize_process(key, *id, width, height).is_ok()))
     }
 
     pub(crate) fn remote_watch_add(&mut self, filename: Value, watch_attributes: bool) -> Out {
@@ -253,5 +262,110 @@ impl Leaf<'_> {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    use crate::host::proc_windows;
+    #[cfg(unix)]
+    use super::sp;
+    use super::{Leaf, Value};
+    use std::time::{Duration, Instant};
+
+    fn process(cx: &mut Leaf<'_>, name: &str) -> Value {
+        let name = cx.string(name);
+        let Ok(proc) = cx.make_process(name) else { panic!("make-process") };
+        proc
+    }
+
+    fn waitable_child(cx: &mut Leaf<'_>) -> std::io::Result<(Value, i32)> {
+        let proc = process(cx, "local");
+        #[cfg(unix)]
+        let argv = [b"/bin/sh".to_vec(), b"-c".to_vec(), b"exit 37".to_vec()];
+        #[cfg(windows)]
+        let argv = [b"c:/Windows/System32/cmd.exe".to_vec(), b"/d".to_vec(), b"/c".to_vec(), b"exit 37".to_vec()];
+        assert!(cx.process_spawn(proc, &argv, &[], if cfg!(windows) { b"c:/" } else { b"/" }, Value::NIL, false).is_ok());
+        let Some(channel) = cx.channel_mut(proc) else { panic!("missing local channel") };
+        channel.pidfd = None; // Local ownership must survive a failed pidfd_open.
+        let pid = channel.pid;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        #[cfg(unix)]
+        let exited = || sp::child_exited(pid);
+        #[cfg(windows)]
+        let exited = || std::io::Result::Ok(proc_windows::exited_now(pid.cast_unsigned()));
+        while !exited()? {
+            assert!(Instant::now() < deadline, "timed out waiting for child exit");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok((proc, pid))
+    }
+
+    fn attach_bridge(cx: &mut Leaf<'_>, remote_pid: u32) -> std::io::Result<Value> {
+        let remote = process(cx, "bridge");
+        #[cfg(unix)]
+        let (stdout_read, stdin_write) = crate::host::pipe()?;
+        #[cfg(windows)]
+        let (stdout_read, stdin_write) = (proc_windows::pipe(true)?.ours, proc_windows::pipe(false)?.ours);
+        let bridge = romacs_remote::client::RemoteProcBridge {
+            conn_key: "fixture".into(), proc_id: 1, remote_pid,
+            tty_name: None, stdout_read, stdin_write, stderr_read: None,
+        };
+        assert!(cx.attach_remote_bridge(remote, bridge, false, Value::NIL).is_ok());
+        Ok(remote)
+    }
+
+    #[test]
+    fn process_signals_use_the_bridge_or_report_failure() -> std::io::Result<()> {
+        let mut vm = crate::Vm::new();
+        // This disconnected bridge deliberately has no representable local PID.
+        attach_bridge(&mut Leaf::new(&mut vm), u32::MAX)?;
+        let signals = r#"(list (internal-default-signal-process "bridge" 0)
+                               (internal-default-signal-process (get-process "bridge") 0))"#;
+        let result = vm.eval_source(signals).and_then(crate::Local::display);
+        assert_eq!(result.as_deref(), Ok("(-1 -1)"));
+        let mut cx = Leaf::new(&mut vm);
+        let name = cx.string("bridge");
+        let Ok(remote) = cx.process_named(name) else { panic!("missing bridge") };
+        assert!(cx.process_read_done(remote, 0, 0).is_ok());
+        let result = vm.eval_source(signals).and_then(crate::Local::display);
+        assert_eq!(result.as_deref(), Ok("(-1 -1)"));
+        Ok(())
+    }
+
+    #[test]
+    fn process_bridge_does_not_reap_a_local_child_with_the_same_pid() -> std::io::Result<()> {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let (local, pid) = waitable_child(&mut cx)?;
+        // Newest first in process-alist, so the bridge gets the first look.
+        let remote = attach_bridge(&mut cx, pid.cast_unsigned())?;
+        cx.reap_children();
+        assert_eq!(cx.process_exit_status(local).ok(), Some(Value::expect_fixnum(37)));
+        assert_eq!(cx.process_numeric(remote, "pid").ok(), Some(Value::expect_fixnum(pid)));
+        assert_eq!(cx.process_numeric(remote, "alive").ok(), Some(Value::TRUE));
+        assert_eq!(cx.process_numeric(remote, "raw-status-new").ok(), Some(Value::NIL));
+        assert!(cx.process_read_done(remote, 0, 0).is_ok());
+        assert_eq!(cx.process_numeric(remote, "alive").ok(), Some(Value::NIL));
+        assert_eq!(cx.process_exit_status(remote).ok(), Some(Value::expect_fixnum(0)));
+        assert!(cx.channel(remote).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn process_read_errors_preserve_only_the_local_child_for_reaping() -> std::io::Result<()> {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let (local, pid) = waitable_child(&mut cx)?;
+        let remote = attach_bridge(&mut cx, pid.cast_unsigned())?;
+        for proc in [local, remote] {
+            assert!(cx.process_read_done(proc, -1, i64::from(libc::EBADF)).is_ok());
+            assert!(cx.channel(proc).is_none());
+        }
+        cx.reap_children();
+        assert_eq!(cx.process_exit_status(local).ok(), Some(Value::expect_fixnum(37)));
+        assert_eq!(cx.process_exit_status(remote).ok(), Some(Value::expect_fixnum(256)));
+        Ok(())
     }
 }

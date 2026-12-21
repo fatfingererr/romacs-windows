@@ -35,18 +35,23 @@ work.  Status: slice 0 built.
 * The protocol as it is (v0)
 
 ** The supervisor: =romacs-agent-host=
-=crates/romacs-mcp/src/host.rs= (1,329 lines) runs one harness per
-session, owns its stdio, and keeps every line as a record: in
-=journal.jsonl=, or in a ring in memory (=--ring=).  Records an earlier
-build moved to =events= rows in =sessions.sqlite= are read there, and
-written to no more.
+=crates/romacs-mcp/src/host.rs= runs one harness per session and owns
+its stdio.  It writes records to =journal.jsonl= or keeps them in an
+in-memory ring (=--ring=, implemented in =crates/romacs-mcp/src/host_ring.rs=).
+The editor can still read older records in the =events= table of
+=sessions.sqlite=.  The database is read-only.
 
 - *Records:* ={"seq":N,"t":T,"out"|"in"|"note"|"exit":...}=.  A line that
   parses as JSON is kept as JSON.  Thinking-token counter lines and
   Claude's =input_json_delta= events are dropped in a ring.  A record that
   ends a turn (Claude =result=, Codex =turn/completed=), a note and an exit
   are synced.
-- *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=.
+- *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=, where that is
+  not set under =/tmp/romacsUID=.  On Windows it is a named pipe, found
+  through =KEY/host.pipe= there or under =%LOCALAPPDATA%=: a file of one
+  line, the pipe's name, which the host draws at random and writes once it
+  listens.  A client reads it at each connect and never makes a name up.
+  The pipe is its user's alone, for programs of the host's integrity level.
   - The server's first line is ={"attach":{"from":N,"steal":B}}=.  The
     host replays every record from seq N inclusive, then acknowledges
     with ={"attached":ID}=, or ={"attached":ID,"notesOnly":true}= from a
@@ -56,6 +61,11 @@ written to no more.
   - ={"note":OBJ}= is journaled as =note=.
   - The host may also say ={"refused":"attached"}= and
     ={"storage":"failing"}=.
+  - ={"stop":true}=, a connection's first line, ends the harness: its
+    stdin is closed, it is ended when that does not end it within two
+    seconds, and its exit is journaled.  It needs no attachment, which a
+    line the harness does not read may hold up.  It is how Windows's
+    editor stops a detached host; elsewhere its unit or its process is.
 - *One attachment at a time.*  Another is refused unless it steals, which
   closes the first.
 - *Around it:* notes-only hosts, =--input= per-turn runs, =--seq-floor=
@@ -85,7 +95,8 @@ its lines their meaning, in Lisp.
   notes for selections, renames, renewals, rollbacks, forks and scheduled
   resumes.  After journal catch-up it runs startup steps, dispatches the
   queue, and answers unasked requests (=romacs-agent--answer-unasked=).
-  When =romacs-agent-approval-policy= is =allow=, it allows tool calls.
+  When =romacs-agent-approval-policy= is =allow=, it allows tool calls;
+  it is =ask= until the user sets it.
   It once denied tool calls in plan mode and presented plans.  The chat
   rebuild removed that, and plan mode is now the harness's own.
 
@@ -196,8 +207,12 @@ started by older builds keep working.
   the unit.
 - *Requests wait.*  A request waiting on an answer (Claude
   =can_use_tool=, Codex approval) waits; the harness blocks on it.
-- *Queued messages survive.*  They are kept in the =queued= table, as
-  today.
+- *Queued messages survive.*  Each session keeps its queue in
+  =queued.json=.  A journal records the IDs delivered together.  A
+  memory-only ring cannot prove delivery after a restart, so the editor
+  marks those messages =sending= before the write and removes them
+  afterward.  If it restarts between those steps, it keeps the messages
+  on disk and reports the uncertainty.  It never resends them on its own.
 - *The restarted service recovers.*  It restores every session, attaches
   to each live host, and replays from each session's folded state.  An
   unanswered request in the records is pending again.  The command table
@@ -554,7 +569,12 @@ paging ever holds live delivery back.
 - *The answer's shape:* =answers= maps a question id to
   ={"options": [OPTION-ID ...], "text": STRING-or-null}=: one option for
   =select= =one=, any for =many=, and =text= when =free_text= is set.
-- *Attribution.*  =actor= is ={"kind":"user"|"policy"|"harness"|"unknown","login":...,"client":...}=.
+- *Attribution.*  =actor= is ={"kind":"user"|"policy"|"agent"|"harness"|"unknown","login":...,"client":...}=.
+  - =agent= is a task answering a request of one it delegated
+    (=romacs_task_answer=); its =client= names the task.  Records written
+    before it existed give such an answer =user=, with the same =client=,
+    and are read as =agent=.  A client reads a =kind= it does not know as
+    =unknown=.
   - It is persisted as the chat rebuild persists it.  The answering
     process first writes a note
     ={"type":"answer","request","by","decision","scope","reason","login","client"}=,
@@ -576,6 +596,20 @@ paging ever holds live delivery back.
 - *Policy.*  It runs only in the service.  Every answer it gives is
   resolved with actor =policy= and drawn by every client.  Nothing is
   denied on the user's behalf.
+  - It allows a tool call only while the run's own policy allows it too,
+    as its records say: the =run= note's =approval=, the launching
+    editor's, =ask= while it resumes a turn left unfinished under a run
+    that did not say =allow=; then a note
+    ={"type":"policy","approval":"ask","run":SEQ}=, journaled by an editor
+    whose own policy asks when it meets a tool call of a run that allowed
+    (=romacs-agent--hold-approval=), naming the run's =run= note.  That call
+    is put to a user only once the note's record comes back: until then it
+    is no request of a client's (=pending= leaves it out, its =approval=
+    event says =policy=).  Every editor folds the notes in order, a
+    supervisor replays the run's hold at every attachment, so one that
+    attaches later, with whatever policy, answers nothing a user was
+    asked.  A run whose records say none asks.  A note never makes a run
+    looser, nor another run stricter; a later launch may.
 
 ** Commands
 - *State-root owner lock.*  One writer owns an agents state root at a time,
@@ -734,7 +768,7 @@ Served: =send=, =answer=, =interrupt=, =start=, =select=,
 ** Events
 - *Event (normative).*  =agents/event= carries one record unit's events,
   in order.  The schema is =romacs-agent-wire-events=
-  (=lisp/agents/romacs-agent-wire.el=).  Every event has =type=, =seq=
+  (=lisp/agents/service/romacs-agent-wire.el=).  Every event has =type=, =seq=
   (its record's) and =time=, then each field its type names, =null= when
   it has none; a field's name is the driver's, =_= for =-=.  Other types
   and fields are the editor's own and are not sent.  The types:

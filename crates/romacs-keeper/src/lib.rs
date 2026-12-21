@@ -73,14 +73,30 @@
 
 #![deny(unsafe_code)]
 
+// Descriptors, fork, ptys, pidfds and Unix sockets: Windows has none of
+// them, and no keeper yet.
+#[cfg(unix)]
 pub mod address;
+#[cfg(unix)]
 pub mod client;
+#[cfg(unix)]
 pub mod exec;
+#[cfg(unix)]
 pub mod proto;
+#[cfg(unix)]
 pub mod run;
+#[cfg(unix)]
 pub mod server;
+#[cfg(unix)]
 pub mod spawn;
+#[cfg(unix)]
+mod sys;
+#[cfg(unix)]
 pub mod table;
 
+#[cfg(unix)]
 pub use client::{Client, Event};
+#[cfg(unix)]
 pub use server::Build;
+#[cfg(target_os = "macos")]
+pub use sys::peer_uid;

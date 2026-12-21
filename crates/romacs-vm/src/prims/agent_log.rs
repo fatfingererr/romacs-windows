@@ -1,7 +1,7 @@
 //! Agent harnesses' own logs read a page at a time (`crate::agent_log`,
 //! over `prim/leaf/agent_log.rs`): a transcript open in this VM is a
 //! fixnum handle, which also names its one unread part, its hole.
-use super::*;
+use super::{Integer, Value};
 
 // (romacs--harness-log-open LOGS &optional HARNESS): open LOGS, a session's
 // logs in order, each a file name, or (FILE . END) read to END bytes; a log
@@ -33,9 +33,9 @@ fn agent_log_fill(cx, handle: Integer, direction: Value, lines: Integer, bytes: 
 // (romacs--harness-log-close HANDLE): close HANDLE's transcript, its files
 // with it. A handle closed already, or never given, is nothing to close.
 defsubr! { name = "romacs--harness-log-close", gnu = "romacs:agent-log", effect = Global,
-fn agent_log_close(cx, handle: Integer) {
+fn agent_log_close(cx, handle: Integer) -> Value {
     cx.agent_log_close(handle.0);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // (romacs--journal-turn-count PATH): count completed turns in `journal.jsonl'
@@ -45,13 +45,22 @@ fn agent_journal_turns(cx, path: Value) {
     cx.agent_journal_turns(path)
 }}
 
+// (romacs--journal-inputs PATH IDS): find queued or joined input IDs in
+// PATH's journal. Return (COMPLETE . MATCHED-IDS), each matching string
+// in IDS once. If COMPLETE is nil, the remaining IDs are uncertain.
+defsubr! { name = "romacs--journal-inputs", gnu = "romacs:agent-log", effect = Global,
+fn agent_journal_inputs(cx, path: Value, ids: Value) {
+    cx.quittable(|cx| cx.agent_journal_inputs(path, ids))
+}}
+
 // (romacs--agent-rows-candidates ROOT EXCLUDE OFFSET LIMIT INCLUDE-CHILDREN
 // INCLUDE-SETTLED): select filtered candidate IDs under ROOT in one scan.
 // Return (:attention IDS :recent PAIRS :more N :total TOTAL), PAIRS a page
-// [OFFSET, OFFSET + LIMIT) of (ID . DISPLAY-TIME) newest first.
+// [OFFSET, OFFSET + LIMIT) of (ID . DISPLAY-TIME) newest first.  The scan
+// runs on a worker while the caller's turn waits parked; C-g gives it up.
 defsubr! { name = "romacs--agent-rows-candidates", gnu = "romacs:agent-log", effect = Global,
 fn agent_rows_candidates(cx, root: Value, exclude: Value, offset: Integer, limit: Integer,
-                         include_children: Value, include_settled: Value) {
+                         include_children: Value, include_settled: Value) -> Next {
     cx.agent_rows_candidates(
         root,
         exclude,
@@ -64,8 +73,9 @@ fn agent_rows_candidates(cx, root: Value, exclude: Value, offset: Integer, limit
 
 // (romacs--agent-rows-all ROOT PARENT EXCLUDE): read every non-excluded row
 // under ROOT (optionally filtered to PARENT's direct children), newest first.
+// As for a page of candidates, the caller waits for a worker and can quit.
 defsubr! { name = "romacs--agent-rows-all", gnu = "romacs:agent-log", effect = Global,
-fn agent_rows_all(cx, root: Value, parent: Value, exclude: Value) {
+fn agent_rows_all(cx, root: Value, parent: Value, exclude: Value) -> Next {
     cx.agent_rows_all(root, parent, exclude)
 }}
 
@@ -86,9 +96,10 @@ fn agent_rows_ids(cx, root: Value, prefix: Value) {
 // (romacs--agent-rows-since ROOT PLACE): return (IDS . NEXT-PLACE) for
 // sessions under ROOT whose status.json, host.json, journal.jsonl,
 // manifest.json, stopped, or cancelled mtime advanced past PLACE, a (SEC . NSEC)
-// cons or nil; zero file reads.
+// cons or nil; zero file reads.  The scan runs on a worker while the
+// caller's turn waits parked; C-g gives it up.
 defsubr! { name = "romacs--agent-rows-since", gnu = "romacs:agent-log", effect = Global,
-fn agent_rows_since(cx, root: Value, place: Value) {
+fn agent_rows_since(cx, root: Value, place: Value) -> Next {
     cx.agent_rows_since(root, place)
 }}
 
@@ -106,6 +117,16 @@ fn agent_rows_requested(cx, root: Value, parent: Value, request: Value, exclude:
 defsubr! { name = "romacs--agent-owner-lock", gnu = "romacs:agent-log", effect = Global,
 fn agent_owner_lock(cx, root: Value, action: Value) {
     cx.agent_owner_lock(root, action)
+}}
+
+// (romacs--agent-host-gone-p DIR &optional LEFT): whether no supervisor of the
+// session recorded in DIR runs: the lock one holds there for its life is
+// free. Then LEFT, the endpoint an ended one left, is removed if it is a local
+// one's (a socket, or the file a pipe is found through), that lock held
+// meanwhile. An error when it cannot be told.
+defsubr! { name = "romacs--agent-host-gone-p", gnu = "romacs:agent-log", effect = Global,
+fn agent_host_gone_p(cx, dir: Value; optional left: Value) {
+    cx.agent_host_gone(dir, left)
 }}
 
 // (romacs--agent-transcript-describe PATH SIZE HARNESS): incrementally read up

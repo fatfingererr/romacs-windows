@@ -5,6 +5,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'romacs-remote)
 (require 'romacs-remote-ui)
 (require 'tramp)
@@ -30,6 +31,36 @@
     (should (equal (tramp-file-name-localname vec) "/srv/app"))
     (should (equal (tramp-make-tramp-file-name vec) "/ssh:alice@box#2200:/srv/app"))))
 
+(ert-deftest romacs-remote-test-refused-host-is-an-ordinary-name ()
+  "A name whose host would be an option to ssh is no remote file's.
+Each operation takes it as it would with no remote files at all."
+  (let* ((name "/ssh:-v:/f/g")
+         (outcome (lambda (operation) (condition-case err (funcall operation name) (file-error err)))))
+    (should (string-match-p romacs-remote-file-name-regexp name))
+    (should-not (file-remote-p name))
+    (dolist (operation '(file-name-directory file-name-nondirectory file-name-as-directory directory-file-name
+                         expand-file-name file-exists-p file-attributes))
+      (should (equal (cons operation (funcall outcome operation))
+                     (cons operation (let ((romacs-remote-mode nil)) (funcall outcome operation))))))
+    (let ((default-directory "/ssh:-v:/f/"))
+      (should (equal (expand-file-name "g") (expand-file-name name))))))
+
+(ert-deftest romacs-remote-test-text-that-looks-remote-is-text ()
+  "Text to write, or a command to run, is no name, whatever it looks like."
+  (let ((text "/* -*- Mode: C -*- */"))
+    (should (string-match-p romacs-remote-file-name-regexp text))
+    (cl-letf (((symbol-function 'romacs-remote--write-region) #'list)
+              ((symbol-function 'romacs-remote--process-file) #'list))
+      (should (equal (romacs-remote-file-name-handler 'write-region text nil "/ssh:box:/f") (list text nil "/ssh:box:/f")))
+      (should (equal (romacs-remote-file-name-handler 'process-file text) (list text))))))
+
+(ert-deftest romacs-remote-test-mode-bits ()
+  "The modes of a remote file are the ones its attributes show.
+A visited file whose modes read as 0 would be read-only."
+  (pcase-dolist (`(,string . ,bits) '(("-rw-r--r--" . #o644) ("drwxr-xr-x" . #o755) ("----------" . 0)
+                                      ("-rwsr-Sr-t" . #o7745) ("drwxrwxrwT" . #o1776)))
+    (should (equal (romacs-remote--mode-bits string) bits))))
+
 (ert-deftest romacs-remote-test-mock-file-io-dir-and-vc ()
   "End-to-end file I/O, directory listing, Dired, and VC probe over `/mock:'."
   (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
@@ -46,6 +77,7 @@
           (should (file-directory-p rdir))
           (should (file-readable-p rfile))
           (should (file-writable-p rfile))
+          (should-not (zerop (logand (file-modes rfile) #o200)))
           (with-temp-buffer
             (insert-file-contents rfile t)
             (should (equal (buffer-string) "line one\nline two\n"))
@@ -76,6 +108,138 @@
             (should (plist-get probe :readable))))
       (ignore-errors (delete-directory tmp t)))))
 
+;; Copy and rename refusals
+
+(defun romacs-remote-test--contents (file)
+  "FILE's text."
+  (with-temp-buffer (insert-file-contents file) (buffer-string)))
+
+(defun romacs-remote-test--write (file text)
+  "Make FILE hold TEXT."
+  (with-temp-buffer (insert text) (write-region nil nil file nil 'silent)))
+
+(ert-deftest romacs-remote-test-copy-rename-refuse-existing-target ()
+  "Remote `copy-file' and `rename-file' never replace an existing target
+unasked: OK-IF-ALREADY-EXISTS nil refuses, and an integer refuses
+when the question is declined, as GNU's do."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (rdir (concat "/mock:local:" tmp "/"))
+         (local (expand-file-name "local.txt" tmp))
+         (source (concat rdir "source.txt"))
+         (target (concat rdir "target.txt"))
+         (local-target (expand-file-name "local-target.txt" tmp)))
+    (unwind-protect
+        (progn
+          (romacs-remote-test--write local "new")
+          (romacs-remote-test--write source "new")
+          (romacs-remote-test--write target "old")
+          (romacs-remote-test--write local-target "old")
+          (dolist (ok '(nil 1))
+            (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
+              (should-error (copy-file local target ok) :type 'file-already-exists)
+              (should-error (copy-file source target ok) :type 'file-already-exists)
+              (should-error (copy-file source local-target ok) :type 'file-already-exists)
+              (should-error (rename-file source target ok) :type 'file-already-exists)))
+          (should (equal (romacs-remote-test--contents target) "old"))
+          (should (equal (romacs-remote-test--contents local-target) "old"))
+          (should (file-exists-p source))
+          (copy-file local target t)
+          (should (equal (romacs-remote-test--contents target) "new")))
+      (ignore-errors (delete-directory tmp t)))))
+
+(ert-deftest romacs-remote-test-destination-appears-during-read ()
+  "A late local destination survives both copy and cross-host rename."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (source (concat "/mock:local:" tmp "/source"))
+         (target (expand-file-name "target" tmp))
+         (read-file (symbol-function 'romacs--remote-read-file)))
+    (unwind-protect
+        (progn
+          (romacs-remote-test--write source "source")
+          (dolist (op '(copy-file rename-file))
+            (cl-letf (((symbol-function 'romacs--remote-read-file)
+                       (lambda (file)
+                         (romacs-remote-test--write target "late")
+                         (funcall read-file file))))
+              (should-error (funcall op source target) :type 'file-already-exists))
+            (should (equal (romacs-remote-test--contents target) "late"))
+            (should (file-exists-p source))
+            (delete-file target)))
+      (delete-directory tmp t))))
+
+(ert-deftest romacs-remote-test-new-and-dangling-destinations ()
+  "Copy to a new name, but leave a dangling link alone."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (remote (concat "/mock:local:" tmp "/"))
+         (source (expand-file-name "source" tmp))
+         (link (expand-file-name "link" tmp))
+         (missing (expand-file-name "missing" tmp)))
+    (unwind-protect
+        (progn
+          (romacs-remote-test--write source "source")
+          (copy-file source (concat remote "copy"))
+          (rename-file (concat remote "copy") (concat remote "renamed"))
+          (make-symbolic-link missing link)
+          (should-error (copy-file (concat remote "renamed") link)
+                        :type 'file-already-exists)
+          (should-not (file-exists-p missing))
+          (should (equal (file-symlink-p link) missing)))
+      (delete-directory tmp t))))
+
+(ert-deftest romacs-remote-test-visited-link-tracks-target ()
+  "A visiting save through a link must notice later edits to its target."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (real (expand-file-name "real" tmp))
+         (link (expand-file-name "link" tmp))
+         (remote (concat "/mock:local:" link)))
+    (unwind-protect
+        (with-temp-buffer
+          (romacs-remote-test--write real "one")
+          (make-symbolic-link real link)
+          (insert "two")
+          (write-region nil nil remote nil t)
+          (should (file-symlink-p link))
+          (should (verify-visited-file-modtime (current-buffer)))
+          (set-file-times real (seconds-to-time 1000000000))
+          (should-not (verify-visited-file-modtime (current-buffer)))
+          (set-visited-file-modtime)
+          (should (verify-visited-file-modtime (current-buffer))))
+      (delete-directory tmp t))))
+
+(ert-deftest romacs-remote-test-copy-directory-target ()
+  "Remote `copy-directory' copies to NEWNAME itself, nests only under a
+directory name, and COPY-CONTENTS puts the children straight in, as GNU."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (rdir (concat "/mock:local:" tmp "/"))
+         (src (concat rdir "a")))
+    (unwind-protect
+        (progn
+          (make-directory (concat src "/sub") t)
+          (romacs-remote-test--write (concat src "/sub/f.txt") "f")
+          (copy-directory src (concat rdir "b"))
+          (should (file-exists-p (concat rdir "b/sub/f.txt")))
+          (should-not (file-exists-p (concat rdir "b/a")))
+          (copy-directory src (concat rdir "b/"))
+          (should (file-exists-p (concat rdir "b/a/sub/f.txt")))
+          (make-directory (concat rdir "c"))
+          (copy-directory src (concat rdir "c/") nil nil t)
+          (should (file-exists-p (concat rdir "c/sub/f.txt")))
+          (should-not (file-exists-p (concat rdir "c/a"))))
+      (ignore-errors (delete-directory tmp t)))))
+
+(ert-deftest romacs-remote-test-file-in-directory-p-self ()
+  "A remote directory counts as inside itself, as in GNU."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (rdir (concat "/mock:local:" tmp)))
+    (unwind-protect
+        (progn
+          (make-directory (concat rdir "/sub"))
+          (should (file-in-directory-p rdir rdir))
+          (should (file-in-directory-p (concat rdir "/") rdir))
+          (should (file-in-directory-p (concat rdir "/sub") rdir))
+          (should-not (file-in-directory-p (concat rdir "x") rdir)))
+      (ignore-errors (delete-directory tmp t)))))
+
 (ert-deftest romacs-remote-test-mock-process-file-and-async-process ()
   "Synchronous `process-file' and multiplexed async `make-process' over `/mock:'."
   (let* ((tmp (make-temp-file "romacs-remote-proc-" t))
@@ -103,6 +267,35 @@
                 (accept-process-output proc 0.05)))
             (should (equal collected "streamed-over-mux\n"))
             (should (eql done 0))))
+      (ignore-errors (delete-directory tmp t)))))
+
+(ert-deftest romacs-remote-test-shell-command-output-targets ()
+  "Remote `shell-command' follows GNU's output rules: a non-buffer
+OUTPUT-BUFFER inserts at point (so `shell-command-to-string' works),
+nil fills *Shell Command Output*, and a trailing `&' starts a process."
+  (let* ((tmp (make-temp-file "romacs-remote-proc-" t))
+         (default-directory (concat "/mock:local:" tmp "/")))
+    (unwind-protect
+        (progn
+          (should (equal (shell-command-to-string "echo x") "x\n"))
+          (with-temp-buffer
+            (insert "ab")
+            (goto-char 2)
+            (should (eql 0 (shell-command "echo y" '(4))))
+            (should (equal (buffer-string) "ay\nb"))
+            (should (eql (point) 2))
+            (should (eql (mark t) 4)))
+          (should (eql 0 (shell-command "echo z")))
+          (should (equal (with-current-buffer "*Shell Command Output*" (buffer-string)) "z\n"))
+          (let ((proc (cl-letf (((symbol-function 'romacs-remote--process-file)
+                                 (lambda (&rest _) (error "Synchronous run"))))
+                        (shell-command "echo w &")))
+                (deadline (+ (float-time) 3.0)))
+            (should (processp proc))
+            (while (and (process-live-p proc) (< (float-time) deadline))
+              (accept-process-output proc 0.05))
+            (should (string-match-p "\\`w\r?\n" (with-current-buffer "*Async Shell Command*"
+                                                 (buffer-string))))))
       (ignore-errors (delete-directory tmp t)))))
 
 (ert-deftest romacs-remote-test-dashboard-renders ()

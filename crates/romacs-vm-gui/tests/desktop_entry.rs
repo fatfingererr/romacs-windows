@@ -5,6 +5,7 @@
 //! fails silently from the user's side, so the claim is checked here against
 //! the real binary, not against the text of the entry alone.
 
+#![cfg(unix)] // a desktop file; on Windows its session would open a window
 const ENTRY: &str = include_str!("../../romacs-display-runtime/assets/romacs.desktop");
 const FILE_CODES: [&str; 4] = ["%f", "%F", "%u", "%U"];
 
@@ -86,13 +87,13 @@ fn desktop_entry_exec_arguments_are_accepted_by_the_binary() {
     // The predicate must tell acceptance from rejection, including a known
     // option with a missing or malformed value.
     for bad in [&["--no-such-romacs-option"][..], &["--geometry"], &["--geometry", "x"]] {
-        let bad: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+        let bad: Vec<String> = bad.iter().map(ToString::to_string).collect();
         assert!(accepted(&bad).is_err(), "probe cannot observe rejection of {bad:?}");
     }
     // Exec lines the binary must refuse even though they pass a file: an
     // option it does not have, and the icon field code (`--icon romacs`).
     for bad in [&["--open", "%F"][..], &["%i", "%F"]] {
-        let bad: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+        let bad: Vec<String> = bad.iter().map(ToString::to_string).collect();
         let args = expand(&bad, &file);
         assert!(accepted(&args).is_err(), "Exec={} was accepted: {args:?}", bad.join(" "));
     }

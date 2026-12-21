@@ -13,6 +13,13 @@
 //! `--world-build` made.
 #[path = "support/installed.rs"]
 mod installed;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
+#[cfg(windows)]
+#[path = "../../romacs-vm/tests/support/os_windows.rs"]
+mod os_windows;
 use std::path::Path;
 use std::process::Command;
 
@@ -38,8 +45,8 @@ fn cases(lib: &Path) -> Vec<Case> {
     use Compare::*;
     let (order, bad) = (lib.join("t-order.el").display().to_string(), lib.join("t-bad.el").display().to_string());
     let lib = lib.display().to_string();
-    let case = |args: &[&str], stderr| Case { args: args.iter().map(|a| a.to_string()).collect(), compare: if stderr { LastStderr } else { Stdout } };
-    let both = |args: &[&str]| Case { args: args.iter().map(|a| a.to_string()).collect(), compare: Both };
+    let case = |args: &[&str], stderr| Case { args: args.iter().map(ToString::to_string).collect(), compare: if stderr { LastStderr } else { Stdout } };
+    let both = |args: &[&str]| Case { args: args.iter().map(ToString::to_string).collect(), compare: Both };
     vec![
         case(&["-Q", "--batch", "--eval",
                "(progn (add-hook 'kill-emacs-hook (lambda () (princ \"hook\\n\"))) (princ (format \"%S %S\\n\" noninteractive command-line-args-left)))",
@@ -77,7 +84,40 @@ fn cases(lib: &Path) -> Vec<Case> {
         case(&["-Q", "--batch", "--eval", "(let ((print-escape-nonascii t)) (prin1 \"\\303\") (princ \"\\303\"))"], false),
         // An error in a loaded file reports and exits 255.
         case(&["-Q", "--batch", "-l", &bad], true),
+        // Actions before --batch run first, in order, as GNU's sort_args
+        // keeps them; -Q on either side still applies.
+        case(&["--eval", "(princ \"a\")", "--batch", "-Q", "--eval", "(princ \"b\")"], false),
+        case(&["--eval", "(kill-emacs 3)", "-Q", "--batch"], false),
+        case(&["-Q", "-L", &lib, "-l", "t-batch", "--batch", "-f", "t-batch", "one"], false),
+        case(&["--eval", "(princ \"a\")", "--batch", "--eval", "(princ (list init-file-user site-run-file))", "-Q"], false),
+        case(&["-batch", "--eval", "(princ site-run-file)", "-batch", "--no-site-file"], false),
+        case(&["-batch", "--eval", "(princ site-run-file)", "--batch", "--no-site-file"], true),
+        case(&["--no-x-resources", "--batch", "--eval", "(princ inhibit-x-resources)"], false),
+        case(&["--batch", "--title", "-Q", "--eval", "(princ 42)"], false),
+        case(&["--batch", "--title", "--version", "--eval", "(princ 42)"], false),
+        // A missing operand anywhere fails with status 1 before anything runs.
+        case(&["--eval", "(princ 1)", "--batch", "-L"], false),
+        case(&["--batch", "--eval"], false),
     ]
+}
+
+/// Exercise the real stdin attachment, including a second line already
+/// buffered by the first prompt. Closing stdin discards the third answer.
+#[test]
+fn prompts_across_batch_share_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui"))
+        .current_dir(dir.path()).env("HOME", dir.path()).env("XDG_CACHE_HOME", dir.path())
+        .args(["-Q", "--eval", r#"(princ (read-string "Name? "))"#,
+               "--batch", "--eval", "(princ (read))", "--eval", "(file--close-stream 'stdin)",
+               "--eval", r#"(princ (condition-case nil (read-string "") (end-of-file 'eof)))"#])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"Ada\n(1 2)\nunused\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"Name? AdaLisp expression: (1 2)eof");
 }
 
 /// BINARY with ARGS in DIR, its HOME; a Romacs session from a world (DIR's
@@ -131,9 +171,9 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
     std::fs::create_dir_all(&lisp).unwrap();
     for entry in std::fs::read_dir(root.join("lisp")).unwrap() {
         let entry = entry.unwrap();
-        std::os::unix::fs::symlink(entry.path(), lisp.join(entry.file_name())).unwrap();
+        symlink(entry.path(), lisp.join(entry.file_name())).unwrap();
     }
-    std::os::unix::fs::symlink(root.join("etc"), dir.join("etc")).unwrap();
+    symlink(root.join("etc"), dir.join("etc")).unwrap();
     let dired = std::fs::read_to_string(root.join("lisp/romacs-dired.el")).unwrap() + "\n(error \"broken on purpose\")\n";
     std::fs::remove_file(lisp.join("romacs-dired.el")).unwrap();
     std::fs::write(lisp.join("romacs-dired.el"), dired).unwrap();
@@ -154,7 +194,7 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
 }
 
 /// A batch program writes no settings, as a session writes none (lisp/cus-edit.el,
-/// lisp/novice.el): `disable-command' creates no ~/.emacs, and with an init named,
+/// lisp/novice.el): `disable-command` creates no ~/.emacs, and with an init named,
 /// neither GNU writer touches it or makes a custom.el.
 #[test]
 fn batch_writers_leave_the_init_alone() {
@@ -176,6 +216,33 @@ fn batch_writers_leave_the_init_alone() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A live edit to the macro alone refreshes both source callers, including
+/// the one whose definition came before the macro (VM2-RESIDUAL-MACRO).
+#[test]
+fn a_batch_file_sees_a_late_macro_and_its_redefinition() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let file = home.join("late.el");
+    std::fs::write(&file, r";;; -*- lexical-binding: t -*-
+(defun before-macro () (late-mac undefined-var))
+(defmacro late-mac (x) `(quote ,x))
+(defun after-macro () (late-mac undefined-var))
+(prin1 (list (before-macro) (after-macro)))
+(eval '(defmacro late-mac (x) (list 'quote (list 'updated x))) t)
+(prin1 (list (before-macro) (after-macro)))
+").unwrap();
+    let output = Command::new(installed::romacs()).args(["--batch", "-l"]).arg(file)
+        .current_dir(home).env("HOME", home).env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_CONFIG_HOME", home.join("config")).env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state")).env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY")
+        .env("ROMACS_DIAGNOSTICS", "1").env_remove("ROMACS_WORLD").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && stderr.contains(r#""installed":true"#), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout),
+        "(undefined-var undefined-var)((updated undefined-var) (updated undefined-var))");
+}
+
+#[cfg(unix)] // worlds
 #[test]
 fn batch_command_line_matches_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -260,7 +327,7 @@ fn batch_startup_beside_a_huge_directory_matches_pinned_gnu() {
     assert_eq!((actual.0, actual.1.as_str()), (expected.0, expected.1.as_str()), "Romacs stderr {}", actual.2);
 }
 
-/// With ROMACS_WORLD=off, and in a fresh HOME, a batch session boots the
+/// With `ROMACS_WORLD=off`, and in a fresh HOME, a batch session boots the
 /// chain from source, as one does whenever its world cannot be had, and
 /// makes no store: nothing is built for a HOME no Romacs ran in.
 #[test]
@@ -286,6 +353,7 @@ fn batch_without_worlds_boots_from_source_as_pinned_gnu_does() {
 /// every locale, which holds none (the startup steps run after restore),
 /// so sessions alternating LANG=C and C.UTF-8 all restore it once built,
 /// rebuilding nothing, and answer as pinned GNU does.
+#[cfg(unix)] // worlds
 #[test]
 fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -304,7 +372,7 @@ fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
     };
     // A builder publishes the image, then its manifest.
     let built = |count: usize| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(10);
         while stored(&dir, "rwi").iter().filter(|image| image.with_extension("json").is_file()).count() < count {
             assert!(std::time::Instant::now() < deadline, "no world {count} after 600 s");
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -330,12 +398,14 @@ fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
 }
 
 /// The processors this process may run on, from /proc/self/status.
+#[cfg(target_os = "linux")]
 fn allowed_cpus() -> Vec<u32> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     cpu_list(status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:")).unwrap())
 }
 
 /// The processors a list such as `0-7,16-23` names.
+#[cfg(target_os = "linux")]
 fn cpu_list(list: &str) -> Vec<u32> {
     list.trim().split(',').flat_map(|range| {
         let (low, high) = range.split_once('-').unwrap_or((range, range));
@@ -343,7 +413,7 @@ fn cpu_list(list: &str) -> Vec<u32> {
     }).collect()
 }
 
-/// The processor count is a per-process fact, as GNU's `num-processors'
+/// The processor count is a per-process fact, as GNU's `num-processors`
 /// asks it at each call: a batch world built under one CPU affinity is
 /// restored under another, in either direction and under an OpenMP
 /// limit, and the restored session answers with its own count, as do
@@ -352,6 +422,8 @@ fn cpu_list(list: &str) -> Vec<u32> {
 /// outside may have set over the test's own (a CPU split that re-pins a
 /// build slice): then the build's and the restore's may be one affinity,
 /// and the test says so.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_batch_world_restores_under_another_processor_affinity() {
     let romacs = env!("CARGO_BIN_EXE_romacs-vm-gui");
@@ -399,7 +471,7 @@ fn a_batch_world_restores_under_another_processor_affinity() {
     };
     // A builder publishes the image, then its manifest.
     let built = |dir: &Path| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(10);
         while stored(dir, "rwi").iter().filter(|image| image.with_extension("json").is_file()).count() < 1 {
             assert!(std::time::Instant::now() < deadline, "no world after 600 s");
             std::thread::sleep(std::time::Duration::from_millis(200));

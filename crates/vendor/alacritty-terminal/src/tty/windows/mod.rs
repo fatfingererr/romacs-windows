@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::io::{self, Result};
 use std::iter::once;
 use std::os::windows::ffi::OsStrExt;
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
@@ -12,9 +13,10 @@ use crate::tty::{ChildEvent, EventedPty, EventedReadWrite, Options, Shell};
 mod blocking;
 mod child;
 mod conpty;
+mod console;
 
 use blocking::{UnblockedReader, UnblockedWriter};
-use conpty::Conpty as Backend;
+pub use console::Session;
 use miow::pipe::{AnonRead, AnonWrite};
 use polling::{Event, Poller};
 
@@ -25,12 +27,14 @@ type ReadPipe = UnblockedReader<AnonRead>;
 type WritePipe = UnblockedWriter<AnonWrite>;
 
 pub struct Pty {
-    // XXX: Backend is required to be the first field, to ensure correct drop order. Dropping
-    // `conout` before `backend` will cause a deadlock (with Conpty).
-    backend: Backend,
+    // XXX: The session is required to be the first field, to ensure correct drop order. Dropping
+    // `conout` before its console will cause a deadlock (with Conpty).
+    session: Arc<Session>,
     conout: ReadPipe,
     conin: WritePipe,
     child_watcher: ChildExitWatcher,
+    /// Romacs: how the shell ended, once it has, until that is told.
+    ended: Option<Option<ExitStatus>>,
 }
 
 pub fn new(config: &Options, window_size: WindowSize, _window_id: u64) -> Result<Pty> {
@@ -39,12 +43,18 @@ pub fn new(config: &Options, window_size: WindowSize, _window_id: u64) -> Result
 
 impl Pty {
     fn new(
-        backend: impl Into<Backend>,
+        session: Arc<Session>,
         conout: impl Into<ReadPipe>,
         conin: impl Into<WritePipe>,
         child_watcher: ChildExitWatcher,
     ) -> Self {
-        Self { backend: backend.into(), conout: conout.into(), conin: conin.into(), child_watcher }
+        let (conout, conin) = (conout.into(), conin.into());
+        Self { session, conout, conin, child_watcher, ended: None }
+    }
+
+    /// Romacs: the shell and its console, for who ends them and asks of them.
+    pub fn session(&self) -> Arc<Session> {
+        Arc::clone(&self.session)
     }
 
     pub fn child_watcher(&self) -> &ChildExitWatcher {
@@ -70,6 +80,7 @@ impl EventedReadWrite for Pty {
     ) -> io::Result<()> {
         self.conin.register(poll, with_key(interest, PTY_READ_WRITE_TOKEN), poll_opts);
         self.conout.register(poll, with_key(interest, PTY_READ_WRITE_TOKEN), poll_opts);
+        self.conout.tell_end(with_key(interest, PTY_CHILD_EVENT_TOKEN));
         self.child_watcher.register(poll, with_key(interest, PTY_CHILD_EVENT_TOKEN));
 
         Ok(())
@@ -110,18 +121,30 @@ impl EventedReadWrite for Pty {
 }
 
 impl EventedPty for Pty {
+    /// Romacs: the shell's end, told once all it wrote is read. The console outlives the shell, and what
+    /// it still has to write comes only as it closes, so the shell's end closes it, and its end (the
+    /// event `tell_end` asks for) is the terminal's.
     fn next_child_event(&mut self) -> Option<ChildEvent> {
-        match self.child_watcher.event_rx().try_recv() {
-            Ok(ev) => Some(ev),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(ChildEvent::Exited(None)),
+        if self.ended.is_none() {
+            self.ended = match self.child_watcher.event_rx().try_recv() {
+                Ok(ChildEvent::Exited(status)) => Some(status),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(None),
+            };
+            match self.ended {
+                Some(_) => self.session.hang_up(),
+                // No console any more, and a shell still there: nothing it writes or reads goes anywhere.
+                None if self.conout.is_finished() => self.session.kill(),
+                None => {},
+            }
         }
+        self.conout.is_finished().then(|| self.ended.take().map(ChildEvent::Exited)).flatten()
     }
 }
 
 impl OnResize for Pty {
     fn on_resize(&mut self, window_size: WindowSize) {
-        self.backend.on_resize(window_size)
+        self.session.console.resize(window_size.into())
     }
 }
 

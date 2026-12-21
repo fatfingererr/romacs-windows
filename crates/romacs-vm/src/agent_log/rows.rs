@@ -8,20 +8,40 @@
 //! (regardless of `ring`). Any pre-ring or stale directory derives its row
 //! directly from `manifest.json`, markers, and `journal.jsonl` mtime.
 
+#[cfg(unix)]
 use rustix::fd::OwnedFd;
 use serde_json::Value as Json;
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::fs::File;
 use std::hash::BuildHasher;
+#[cfg_attr(windows, expect(unused_imports, reason = "Read is the Unix reader's"))]
 use std::io::{self, Read};
 use std::path::Path;
+
+use crate::worker_jobs::Stop;
+
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "scan given up")
+}
 
 /// A nanosecond wall-clock timestamp `(seconds, nanoseconds)`.
 pub type Stamp = (i64, i64);
 
-/// Exact watermark for `rows_since`: the high-water `(sec, nsec)` floor plus
-/// the `(id/file:ino:size)` keys already reported at that exact floor so
-/// same-tick renames are never lost.
+mod changes;
+#[path = "state.rs"]
+mod state;
+use state::host_runs_by_lock;
+pub use state::no_host_left;
+#[cfg(windows)]
+pub use state::try_lock_owner;
+#[cfg(windows)]
+use state::{Root as OwnedFd, open_root, read_bytes_at, statx_exists, statx_mtime};
+pub use changes::rows_since;
+
+/// A change cursor. At the floor, keys distinguish same-tick renames
+/// and appends. Keys above it also encode the exact time, for writes
+/// overlapping a scan (see `changes`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SincePlace {
     pub stamp: Stamp,
@@ -98,10 +118,10 @@ pub struct CandidateFilter {
 }
 
 /// Open `root` as a directory fd, or `None` when `root` does not exist.
+#[cfg(unix)]
 fn open_root(root: &Path) -> io::Result<Option<OwnedFd>> {
-    let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC;
     // HOST(rustix::file, acquisition): open agent state root directory for relative statx and reads
-    match rustix::fs::open(root, flags, rustix::fs::Mode::empty()) {
+    match rustix::fs::open(root, super::stat::ROOT, rustix::fs::Mode::empty()) {
         Ok(fd) => Ok(Some(fd)),
         Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(None),
         Err(err) => Err(io::Error::from(err)),
@@ -109,19 +129,19 @@ fn open_root(root: &Path) -> io::Result<Option<OwnedFd>> {
 }
 
 /// Read the `mtime` of `rel` under `root_fd` using `statx`, or `None` if absent.
+#[cfg(unix)]
 fn statx_mtime(root_fd: &OwnedFd, rel: &str) -> Option<Stamp> {
-    // HOST(rustix::file, pure): read session metadata mtime without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::MTIME).ok()?;
-    Some((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)))
+    super::stat::at(root_fd, rel, super::stat::Want::Mtime).map(|st| st.mtime)
 }
 
 /// Whether `rel` exists under `root_fd`.
+#[cfg(unix)]
 fn statx_exists(root_fd: &OwnedFd, rel: &str) -> bool {
-    // HOST(rustix::file, pure): check presence of session marker file without opening it
-    rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::TYPE).is_ok()
+    super::stat::at(root_fd, rel, super::stat::Want::Type).is_some()
 }
 
 /// Read raw bytes of `rel` under `root_fd` into `buf`, returning true on success.
+#[cfg(unix)]
 fn read_bytes_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> bool {
     let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
     // HOST(rustix::file, acquisition): open session metadata file non-blocking relative to root fd
@@ -192,15 +212,6 @@ pub fn list_ids(root: &Path, prefix: Option<&str>) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-/// Parse Linux `/proc/<pid>/stat` into `(state_byte, starttime_ticks)`.
-fn parse_proc_stat(text: &str) -> Option<(u8, u64)> {
-    let after = text.rsplit_once(')')?.1;
-    let mut fields = after.split_whitespace();
-    let state = fields.next()?.as_bytes().first().copied()?;
-    let start_ticks = fields.nth(18)?.parse().ok()?;
-    Some((state, start_ticks))
-}
-
 fn host_pid(host: &Json) -> Option<u32> {
     if let Some(pid) = host.get("pid").and_then(Json::as_u64).and_then(|p| u32::try_from(p).ok()) {
         return Some(pid);
@@ -212,24 +223,13 @@ fn host_pid(host: &Json) -> Option<u32> {
 }
 
 /// One liveness rule for every harness: a host with a PID in `host.json` or
-/// `hostRun` is alive iff `/proc/<pid>/stat` exists, is not zombie/dead, and
-/// matches `host.json`'s `startTime` when recorded.
+/// `hostRun` is alive iff that process runs and started at `host.json`'s
+/// `startTime` when recorded (`stat::process_alive`).
 fn host_pid_alive(host: &Json) -> bool {
     let Some(pid) = host_pid(host) else {
         return true;
     };
-    let path = format!("/proc/{pid}/stat");
-    // HOST(std::fs, pure): check supervisor liveness and start time in /proc
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Some((state, start_ticks)) = parse_proc_stat(&text) else {
-        return false;
-    };
-    if matches!(state, b'Z' | b'X') {
-        return false;
-    }
-    host.get("startTime").and_then(Json::as_u64).is_none_or(|expected| start_ticks == expected)
+    super::stat::process_alive(pid, host.get("startTime").and_then(Json::as_u64))
 }
 
 fn read_valid_status(
@@ -337,7 +337,7 @@ fn status_is_attention(
     }
     !statx_exists(root_fd, rel_path(rel, id, "/cancelled"))
         && read_stopped_state(root_fd, id, rel, buf).is_none()
-        && host_pid_alive(host)
+        && host_runs_by_lock(root_fd, id, host).unwrap_or_else(|| host_pid_alive(host))
 }
 
 fn scan_chunk<S: BuildHasher + Sync>(
@@ -345,10 +345,12 @@ fn scan_chunk<S: BuildHasher + Sync>(
     ids: &[String],
     exclude: &HashSet<String, S>,
     filter: CandidateFilter,
+    stop: Stop<'_>,
 ) -> (usize, Vec<CandidateEntry>) {
     let (mut total, mut entries) = (0usize, Vec::new());
     let (mut rel, mut buf) = (String::with_capacity(64), Vec::with_capacity(2048));
     for id in ids {
+        if stop() { break; }
         if let Some(scanned) = inspect_candidate(root_fd, id, filter, &mut rel, &mut buf) {
             total += 1;
             if let ScannedDir::Entry(entry) = scanned
@@ -366,13 +368,15 @@ fn scan_candidates<S: BuildHasher + Sync>(
     root_fd: &OwnedFd,
     exclude: &HashSet<String, S>,
     filter: CandidateFilter,
+    stop: Stop<'_>,
 ) -> io::Result<(usize, Vec<CandidateEntry>)> {
     let names = dir_names(root)?;
     let (mut total, mut out) = (0usize, Vec::new());
-    for (n, chunk) in super::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter)) {
+    for (n, chunk) in super::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter, stop)) {
         total += n;
         out.extend(chunk);
     }
+    if stop() { return Err(stopped()); }
     Ok((total, out))
 }
 
@@ -451,7 +455,7 @@ fn derive_state(
         st
     } else if let Some((st, host)) = valid {
         let mapped = map_host_state(st.get("state").and_then(Json::as_str).unwrap_or("detached"));
-        if matches!(mapped, "starting" | "running" | "waiting-approval") && !host_pid_alive(host) {
+        if matches!(mapped, "starting" | "running" | "waiting-approval") && !host_runs_by_lock(root_fd, id, host).unwrap_or_else(|| host_pid_alive(host)) {
             "ended"
         } else {
             mapped
@@ -486,7 +490,7 @@ fn build_row(
         model: status.and_then(|s| json_str(s, "model")).or_else(|| options.and_then(|o| json_str(o, "model"))),
         title: json_str(manifest, "title"),
         cwd: json_str(manifest, "cwd"),
-        parent: options.and_then(|o| json_str(o, "parent")),
+        parent: manifest_parent(manifest).map(str::to_owned),
         state,
         last_time,
         cost: status.and_then(|s| json_f64(s, "cost")),
@@ -502,16 +506,13 @@ fn build_row(
         resume_time: json_f64(manifest, "resumeAt"),
         failed: status.is_some_and(|s| matches!(s.get("failed"), Some(Json::String(_) | Json::Bool(true)))),
         plan_offer: status.and_then(|s| json_i64(s, "planOffer")),
-        request: options.and_then(|o| json_str(o, "request")),
+        request: manifest_request(manifest).map(str::to_owned),
         config_dir: json_str(manifest, "configDir"),
         harness_session: json_str(manifest, "harnessSession"),
         imported_path: manifest.get("imported").and_then(|v| v.get("path")).and_then(Json::as_str).map(str::to_owned),
     })
 }
 
-/// Read one session directory into `SessionRow` (using validated `status.json`
-/// when `host.json` matches and the supervisor PID is live, else deriving
-/// legacy/ended state from `manifest.json`, markers, and `journal.jsonl`).
 /// Whether JSON text `buf` may hold the string `needle` as a value: its
 /// bytes appear raw, or `buf` has an escape, which only decoding can judge.
 /// Cheap rejection before a parse, never a match on its own.
@@ -519,11 +520,21 @@ fn may_hold(buf: &[u8], needle: &str) -> bool {
     memchr::memmem::find(buf, needle.as_bytes()).is_some() || memchr::memchr(b'\\', buf).is_some()
 }
 
-/// The decoded `options.parent` of a session manifest.
-fn manifest_parent(manifest: &Json) -> Option<&str> {
-    manifest.get("options").filter(|v| v.is_object()).and_then(|o| o.get("parent")).and_then(Json::as_str)
+/// The session writer names the request `clientRequestId`. Accept the
+/// legacy `request` only when that key is absent, never when malformed.
+fn manifest_request(manifest: &Json) -> Option<&str> {
+    let options = manifest.get("options")?;
+    options.get("clientRequestId").or_else(|| options.get("request"))?.as_str()
 }
 
+/// The decoded `options.parent` of a session manifest.
+fn manifest_parent(manifest: &Json) -> Option<&str> {
+    manifest.get("options")?.get("parent")?.as_str()
+}
+
+/// Read one session directory into `SessionRow` (using validated `status.json`
+/// when `host.json` matches and the supervisor PID is live, else deriving
+/// legacy/ended state from `manifest.json`, markers, and `journal.jsonl`).
 fn read_dir_row(
     root: &Path,
     root_fd: &OwnedFd,
@@ -550,7 +561,7 @@ fn read_dir_row(
     };
     let state = derive_state(root_fd, id, &manifest, valid.as_ref(), journal_stamp.is_some(), rel, buf);
     let last_time = row_display_time(root_fd, id, &manifest, valid.as_ref().map(|(s, _)| s), journal_stamp, rel);
-    let dir = root.join(id).to_string_lossy().into_owned();
+    let dir = String::from_utf8_lossy(&crate::host::lisp_name(root.join(id).as_os_str())).into_owned();
     build_row(id, dir, &manifest, valid.as_ref().map(|(s, _)| s), state.to_owned(), last_time)
 }
 
@@ -579,7 +590,8 @@ pub fn read_one(root: &Path, id: &str) -> io::Result<Option<SessionRow>> {
 /// candidates sorted by displayed time newest-first.
 ///
 /// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
+/// Returns an I/O error if `root` exists but cannot be opened or listed,
+/// or `Interrupted` once STOP holds.
 pub fn read_candidates<S: BuildHasher + Sync>(
     root: &Path,
     exclude: &HashSet<String, S>,
@@ -587,10 +599,11 @@ pub fn read_candidates<S: BuildHasher + Sync>(
     limit: usize,
     include_children: bool,
     include_settled: bool,
+    stop: Stop<'_>,
 ) -> io::Result<CandidatesResult> {
     let Some(root_fd) = open_root(root)? else { return Ok(CandidatesResult::default()) };
     let filter = CandidateFilter { include_children, include_settled, want_attention: offset == 0 };
-    let (total, entries) = scan_candidates(root, &root_fd, exclude, filter)?;
+    let (total, entries) = scan_candidates(root, &root_fd, exclude, filter, stop)?;
     let mut attention = Vec::new();
     let mut visible = Vec::new();
     for entry in entries {
@@ -613,13 +626,17 @@ pub fn read_candidates<S: BuildHasher + Sync>(
 /// direct children of `parent`), sorted newest first.
 ///
 /// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
+/// Returns an I/O error if `root` exists but cannot be opened or listed,
+/// or `Interrupted` once STOP holds.
+pub fn read_all<S: BuildHasher + Sync>(
+    root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>, stop: Stop<'_>,
+) -> io::Result<Vec<SessionRow>> {
     let Some(root_fd) = open_root(root)? else { return Ok(Vec::new()) };
     let names = dir_names(root)?;
     let mut rows: Vec<SessionRow> = super::par_map_chunks(&names, 256, |chunk| {
         let (mut out, mut rel, mut buf) = (Vec::new(), String::with_capacity(64), Vec::with_capacity(4096));
         for id in chunk {
+            if stop() { break; }
             if !exclude.contains(id)
                 && let Some(row) = read_dir_row(root, &root_fd, id, parent, &mut rel, &mut buf)
             {
@@ -628,75 +645,9 @@ pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclud
         }
         out
     }).into_iter().flatten().collect();
+    if stop() { return Err(stopped()); }
     sort_rows_desc(&mut rows);
     Ok(rows)
-}
-
-/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
-fn statx_meta(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, u64, u64)> {
-    let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
-    // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
-    Some(((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)), st.stx_ino, st.stx_size))
-}
-
-const WATCHED_SUFFIXES: [&str; 6] = [
-    "/status.json",
-    "/host.json",
-    "/journal.jsonl",
-    "/manifest.json",
-    "/stopped",
-    "/cancelled",
-];
-
-/// Return `(changed_ids, next_place)` for sessions whose `status.json`,
-/// `host.json`, `journal.jsonl`, `manifest.json`, `stopped`, or `cancelled`
-/// advanced past `since` (either strictly newer mtime, or at the exact floor
-/// mtime with a `(id/file:ino:size)` key not yet reported at that floor), with
-/// zero file reads.
-///
-/// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn rows_since(root: &Path, since: Option<&SincePlace>) -> io::Result<(Vec<String>, SincePlace)> {
-    let Some(root_fd) = open_root(root)? else {
-        return Ok((Vec::new(), since.cloned().unwrap_or_default()));
-    };
-    let floor = since.map(|p| p.stamp);
-    let seen: HashSet<&str> = since.map_or_else(HashSet::new, |p| p.at_floor.iter().map(String::as_str).collect());
-    let mut max_stamp = floor.unwrap_or((0, 0));
-    let mut at_max: Vec<String> = Vec::new();
-    let mut changed = Vec::new();
-    let mut rel = String::with_capacity(64);
-    for id in dir_names(root)? {
-        let mut id_changed = false;
-        for suffix in WATCHED_SUFFIXES {
-            let Some((stamp, ino, size)) = statx_meta(&root_fd, rel_path(&mut rel, &id, suffix)) else {
-                continue;
-            };
-            let need_key = stamp >= max_stamp || floor == Some(stamp);
-            let key = need_key.then(|| format!("{id}{suffix}:{ino}:{size}"));
-            if stamp > max_stamp {
-                max_stamp = stamp;
-                at_max.clear();
-                if let Some(k) = &key { at_max.push(k.clone()); }
-            } else if stamp == max_stamp
-                && let Some(k) = &key
-            {
-                at_max.push(k.clone());
-            }
-            if let Some(f) = floor
-                && (stamp > f || (stamp == f && key.as_deref().is_some_and(|k| !seen.contains(k))))
-            {
-                id_changed = true;
-            }
-        }
-        if id_changed {
-            changed.push(id);
-        }
-    }
-    at_max.sort();
-    changed.sort();
-    Ok((changed, SincePlace { stamp: max_stamp, at_floor: at_max }))
 }
 
 /// Find the first non-excluded session in `root` (newest-first) whose manifest
@@ -719,29 +670,21 @@ pub fn find_requested<S: BuildHasher>(
         if exclude.contains(&id) {
             continue;
         }
-        rel.clear();
-        rel.push_str(&id);
-        rel.push_str("/manifest.json");
-        if let Some(st) = statx_mtime(&root_fd, &rel) {
+        if let Some(st) = statx_mtime(&root_fd, rel_path(&mut rel, &id, "/manifest.json")) {
             scored.push((st, id));
         }
     }
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     let mut buf = Vec::with_capacity(4096);
     for (_, id) in scored {
-        rel.clear();
-        rel.push_str(&id);
-        rel.push_str("/manifest.json");
-        if !read_bytes_at(&root_fd, &rel, &mut buf) || !may_hold(&buf, request) {
+        let path = rel_path(&mut rel, &id, "/manifest.json");
+        if !read_bytes_at(&root_fd, path, &mut buf) || !may_hold(&buf, request) {
             continue;
         }
         let Some(manifest) = serde_json::from_slice::<Json>(&buf).ok() else {
             continue;
         };
-        let options = manifest.get("options").filter(|v| v.is_object());
-        let req_match = options.and_then(|o| o.get("request")).and_then(Json::as_str) == Some(request);
-        let par_match = manifest_parent(&manifest) == parent;
-        if req_match && par_match {
+        if manifest_request(&manifest) == Some(request) && manifest_parent(&manifest) == parent {
             return Ok(Some(json_str(&manifest, "id").unwrap_or(id)));
         }
     }
@@ -753,6 +696,7 @@ pub fn find_requested<S: BuildHasher>(
 ///
 /// # Errors
 /// Returns an I/O error if `root` cannot be created or `owner.lock` cannot be opened.
+#[cfg(unix)]
 pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
     // HOST(std::fs, escape): ensure agents state root exists before opening owner.lock
     std::fs::create_dir_all(root)?;
@@ -771,14 +715,47 @@ pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::fs::{Timespec, Timestamps};
     use serde_json::json;
     use tempfile::TempDir;
 
+    /// Two writes made between rows of a single scan. It has already
+    /// passed the first directory but will see the second directory's
+    /// later write. Moving straight to the latter's stamp loses the first.
+    #[test]
+    fn rows_since_does_not_skip_a_peer_write_in_an_earlier_directory() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        for id in ["aa000001", "bb000002"] {
+            std::fs::create_dir(root.join(id)).unwrap();
+            let manifest = root.join(id).join("manifest.json");
+            std::fs::write(&manifest, "{}").unwrap();
+            set_mtime(&manifest, 1_700_000_000, 0);
+        }
+        let ids = dir_names(root).unwrap();
+        let (_, before) = rows_since(root, None, &|| false).unwrap();
+        let visits = AtomicUsize::new(0);
+        let write_between = || {
+            if visits.fetch_add(1, Ordering::Relaxed) == 1 {
+                // Both stamps are later than the start of this scan.
+                let now = crate::host::clock().duration_since(std::time::UNIX_EPOCH).unwrap();
+                for (n, id) in ids.iter().enumerate() {
+                    set_mtime(&root.join(id).join("manifest.json"), now.as_secs().cast_signed() + 2, i64::try_from(n).unwrap());
+                }
+            }
+            false
+        };
+        let (first, next) = rows_since(root, Some(&before), &write_between).unwrap();
+        assert_eq!(first, ids[1..]);
+        let (later, end) = rows_since(root, Some(&next), &|| false).unwrap();
+        assert_eq!(later, ids[..1], "the already visited directory must be reported on the next scan");
+        assert!(rows_since(root, Some(&end), &|| false).unwrap().0.is_empty());
+    }
+
     fn set_mtime(path: &Path, secs: i64, nsec: i64) {
-        let ts = Timespec { tv_sec: secs, tv_nsec: nsec };
-        let times = Timestamps { last_access: ts, last_modification: ts };
-        rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty()).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::new(secs.try_into().unwrap(), nsec.try_into().unwrap());
+        let times = std::fs::FileTimes::new().set_accessed(at).set_modified(at);
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_times(times).unwrap();
     }
 
     fn write_session(
@@ -920,19 +897,22 @@ mod tests {
             std::fs::write(tmp.path().join(format!("{id}/host.json")), json!({"hostRun": "r1"}).to_string()).unwrap();
         }
         write_session(tmp.path(), "slegacy1", "agy", None, None, None, 1_700_000_050);
-        let page1 = read_candidates(tmp.path(), &HashSet::new(), 0, 2, false, false).unwrap();
+        let page1 = read_candidates(tmp.path(), &HashSet::new(), 0, 2, false, false, &|| false).unwrap();
         assert_eq!(page1.attention, vec!["s0000000"]);
         // offset==0 includes slack for attention.len() so Lisp fills limit in one call.
         assert_eq!(page1.recent.len(), 3);
         assert_eq!(page1.more, 3);
         assert_eq!(page1.total, 6);
-        let page2 = read_candidates(tmp.path(), &HashSet::new(), 3, 10, false, false).unwrap();
+        let page2 = read_candidates(tmp.path(), &HashSet::new(), 3, 10, false, false, &|| false).unwrap();
         assert_eq!(page2.recent.len(), 3);
         assert_eq!(page2.more, 0);
     }
 
+    /// Linux's: it reads the test's own start time from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn dead_and_reused_host_pid_resolves_to_ended() {
+        use super::super::stat::parse_proc_stat;
         assert_eq!(
             parse_proc_stat("42 (romacs (agent)) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 123456 0"),
             Some((b'S', 123_456))
@@ -966,8 +946,8 @@ mod tests {
         assert_eq!(read_one(tmp.path(), "s-reused").unwrap().unwrap().state, "ended");
 
         // Live PID with matching startTime -> running.
-        let self_stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let (_, self_start) = parse_proc_stat(&self_stat).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let (_, started_at) = parse_proc_stat(&stat).unwrap();
         write_session(
             tmp.path(),
             "s-live",
@@ -977,7 +957,7 @@ mod tests {
             Some(json!({"harness": "claude", "hostRun": format!("{pid}-1"), "state": "running", "seq": 5, "doneSeq": 0})),
             1_700_000_100,
         );
-        std::fs::write(tmp.path().join("s-live/host.json"), json!({"pid": pid, "startTime": self_start, "hostRun": format!("{pid}-1")}).to_string()).unwrap();
+        std::fs::write(tmp.path().join("s-live/host.json"), json!({"pid": pid, "startTime": started_at, "hostRun": format!("{pid}-1")}).to_string()).unwrap();
         assert_eq!(read_one(tmp.path(), "s-live").unwrap().unwrap().state, "running");
     }
 
@@ -1009,7 +989,7 @@ mod tests {
         std::fs::write(tmp.path().join("stale-status/host.json"), json!({"hostRun": "new"}).to_string()).unwrap();
         set_mtime(&tmp.path().join("stale-status/status.json"), 1_740_000_000, 0);
 
-        let res = read_candidates(tmp.path(), &HashSet::new(), 0, 10, false, false).unwrap();
+        let res = read_candidates(tmp.path(), &HashSet::new(), 0, 10, false, false, &|| false).unwrap();
         let ids: Vec<&str> = res.recent.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, vec!["active-1", "stale-status", "old-unstarted"]);
         assert_eq!(res.more, 0);
@@ -1027,40 +1007,41 @@ mod tests {
             Some(json!({"state": "idle", "seq": 2, "doneSeq": 2, "updated": 1_700_000_010.0})),
             1_700_000_010,
         );
-        let (_, place) = rows_since(tmp.path(), None).unwrap();
+        let (_, place) = rows_since(tmp.path(), None, &|| false).unwrap();
         let stopped = tmp.path().join("aa000001/stopped");
         std::fs::write(&stopped, "").unwrap();
-        set_mtime(&stopped, 1_700_000_020, 5);
-        let (changed, next) = rows_since(tmp.path(), Some(&place)).unwrap();
+        set_mtime(&stopped, 1_700_000_020, 500);
+        let (changed, next) = rows_since(tmp.path(), Some(&place), &|| false).unwrap();
         assert_eq!(changed, vec!["aa000001"]);
-        assert_eq!(next.stamp, (1_700_000_020, 5));
+        assert_eq!(next.stamp, (1_700_000_020, 500));
 
+        // Hundreds of nanoseconds: the finest NTFS keeps.
         // Write host.json at t=30, poll, then write status.json at the EXACT same mtime t=30.
         let host_json = tmp.path().join("aa000001/host.json");
         std::fs::write(&host_json, json!({"hostRun": "r-tie"}).to_string()).unwrap();
-        set_mtime(&host_json, 1_700_000_030, 7);
-        let (changed2, next2) = rows_since(tmp.path(), Some(&next)).unwrap();
+        set_mtime(&host_json, 1_700_000_030, 700);
+        let (changed2, next2) = rows_since(tmp.path(), Some(&next), &|| false).unwrap();
         assert_eq!(changed2, vec!["aa000001"]);
-        assert_eq!(next2.stamp, (1_700_000_030, 7));
+        assert_eq!(next2.stamp, (1_700_000_030, 700));
 
         let status_json = tmp.path().join("aa000001/status.json");
         let status_tmp = tmp.path().join("aa000001/status.tmp");
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "starting"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
-        set_mtime(&status_json, 1_700_000_030, 7);
-        let (changed3, next3) = rows_since(tmp.path(), Some(&next2)).unwrap();
+        set_mtime(&status_json, 1_700_000_030, 700);
+        let (changed3, next3) = rows_since(tmp.path(), Some(&next2), &|| false).unwrap();
         assert_eq!(changed3, vec!["aa000001"]);
-        assert_eq!(next3.stamp, (1_700_000_030, 7));
+        assert_eq!(next3.stamp, (1_700_000_030, 700));
 
         // Unchanged poll at the same floor reports nothing.
-        let (changed4, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
+        let (changed4, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
         assert!(changed4.is_empty());
 
         // Atomic rename of status.json itself at the same mtime (new inode) still reports changed.
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "idle"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
-        set_mtime(&status_json, 1_700_000_030, 7);
-        let (changed5, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
+        set_mtime(&status_json, 1_700_000_030, 700);
+        let (changed5, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
         assert_eq!(changed5, vec!["aa000001"]);
     }
 
@@ -1086,6 +1067,33 @@ mod tests {
     }
 
     #[test]
+    fn rows_and_retries_agree_on_the_client_request() {
+        let tmp = TempDir::new().unwrap();
+        let id = "bb000001";
+        let dir = tmp.path().join(id);
+        std::fs::create_dir(&dir).unwrap();
+        let none = HashSet::new();
+        for (mut options, expected) in [
+            (json!({"clientRequestId": "new"}), Some("new")),
+            (json!({"request": "old"}), Some("old")),
+            (json!({"clientRequestId": "new", "request": "old"}), Some("new")),
+            (json!({"clientRequestId": null, "request": "old"}), None),
+            (json!({"clientRequestId": 5, "request": "old"}), None),
+        ] {
+            options["parent"] = json!("lead");
+            let manifest = json!({"id": id, "options": options});
+            std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+            let row = read_one(tmp.path(), id).unwrap().unwrap();
+            assert_eq!(row.request.as_deref(), expected);
+            for name in ["new", "old"] {
+                let found = find_requested(tmp.path(), Some("lead"), name, &none).unwrap();
+                assert_eq!(found.as_deref(), (expected == Some(name)).then_some(id));
+                assert_eq!(find_requested(tmp.path(), None, name, &none).unwrap(), None);
+            }
+        }
+    }
+
+    #[test]
     fn parent_and_request_filters_decode_escaped_manifests() {
         let tmp = TempDir::new().unwrap();
         let parent = "aa000000-0000-4000-8000-000000000000";
@@ -1108,10 +1116,10 @@ mod tests {
             json!({"id": "bb000004", "harness": "claude", "title": format!("about \"{parent}\""), "options": {}}).to_string(),
         ).unwrap();
         let none: HashSet<String> = HashSet::new();
-        let mut ids: Vec<String> = read_all(tmp.path(), Some(parent), &none).unwrap().into_iter().map(|r| r.id).collect();
+        let mut ids: Vec<String> = read_all(tmp.path(), Some(parent), &none, &|| false).unwrap().into_iter().map(|r| r.id).collect();
         ids.sort();
         assert_eq!(ids, vec!["bb000001", "bb000003"]);
-        let all = read_all(tmp.path(), None, &none).unwrap();
+        let all = read_all(tmp.path(), None, &none, &|| false).unwrap();
         let mut by_parent: Vec<&str> =
             all.iter().filter(|r| r.parent.as_deref() == Some(parent)).map(|r| r.id.as_str()).collect();
         by_parent.sort_unstable();

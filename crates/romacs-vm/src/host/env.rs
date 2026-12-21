@@ -2,7 +2,6 @@
 //! directory resolution.
 use serde_json::json;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::fs::{Probe, canonicalize, entry_type, probe, read_to_string};
@@ -11,6 +10,7 @@ use super::record::{Fact, FactClass, building, capturing, class, encoded, host_f
 use super::runtime_epoch;
 
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn getenv(name: &str) -> Option<OsString> {
     let value = crate::host_calls::counted("getenv", || env_var(OsStr::new(name)));
     if building() {
@@ -19,11 +19,22 @@ pub fn getenv(name: &str) -> Option<OsString> {
     value
 }
 
+/// Windows: the HOME a process started without one is to have, the one its
+/// Lisp is given (`environment::snapshot`). The editor sets it as it starts:
+/// the init file, the state and the cache are found under HOME.
+// HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
+pub fn missing_home() -> Option<OsString> {
+    if !cfg!(windows) || getenv("HOME").is_some() { return None; }
+    getenv("USERPROFILE").filter(|profile| crate::environment::names_home_directory(&crate::host::os_bytes(profile)))
+}
+
 /// Environment NAME for a variable each process sets from its own
 /// environment, which restore sets again (`Vm::world_reinit`): none in a
 /// world build, so a world holds no process's value and binds none; this
 /// process's otherwise.
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn per_process_env(name: &str) -> Option<OsString> {
     if capturing() { None } else { getenv(name) }
 }
@@ -55,7 +66,8 @@ pub const RUNTIME_RECORD: &str = "romacs-runtime-root";
 
 /// The runtime tree (lisp/, etc/), found from where the
 /// executable is, never from where it was once built:
-///   1. `ROMACS_RUNTIME_ROOT`, said outright (the Nix wrapper sets it);
+///   1. `ROMACS_RUNTIME_ROOT`, said outright (the Nix wrapper sets it, and a
+///      spawner its workers': `spawn_isolate`);
 ///   2. `share/romacs` beside the executable's `bin/` (an installation, or an
 ///      unpacked release, wherever it lives), or the executable's own
 ///      directory when the tree was laid out around it (a test install);
@@ -80,6 +92,7 @@ pub const RUNTIME_RECORD: &str = "romacs-runtime-root";
 /// and that build is not published; the session goes on.
 // HOST(pure): finds the runtime tree by path, once per process, as its first VM starts; a process
 // with none says why and exits, which ends every segment rather than escaping one
+#[must_use]
 pub fn runtime_root() -> PathBuf {
     found_runtime().unwrap_or_else(|why| {
         eprintln!("romacs: no usable runtime tree: {why}\n  \
@@ -106,7 +119,7 @@ pub fn runtime_lisp(path: &str) -> Result<PathBuf, String> {
 /// true name ([`true_tree`]): every file of the tree is then named one way
 /// in every session, as what is keyed by the names of the files a build
 /// read (a compile identity, `world::store::lisp_digest`) needs.
-fn found_runtime() -> Result<PathBuf, String> {
+pub(super) fn found_runtime() -> Result<PathBuf, String> {
     static FOUND: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     let root = FOUND.get_or_init(|| located_runtime().map(|root| true_tree(&root))).as_ref().map_err(String::clone)?;
     if building() {
@@ -224,7 +237,7 @@ fn runtime_tree(root: &Path) -> Result<(), String> {
 /// installed from: an installed runtime holds Lisp, not Rust.
 pub const SOURCE_LINK: &str = "source";
 
-/// The Romacs source tree this build came from, `source-directory':
+/// The Romacs source tree this build came from, `source-directory`:
 /// `ROMACS_SOURCE_DIRECTORY` when set, read as each process's own as SHELL
 /// is (`per_process_env`: a world build reads and records none, and a
 /// restored VM asks again, `Vm::world_reinit`), none if it names no tree;
@@ -240,6 +253,7 @@ pub const SOURCE_LINK: &str = "source";
 /// of entry, not stats: a world built while the tree is edited stays valid
 /// when a file under it is added or renamed, or a commit touches `.git`.
 // HOST(block): finds the runtime tree, reading its record by path once per process: a FIFO blocks
+#[must_use]
 pub fn source_directory() -> Option<PathBuf> {
     source_directory_from(per_process_env("ROMACS_SOURCE_DIRECTORY"), || found_runtime().ok(), &build_root())
 }
@@ -266,7 +280,7 @@ fn source_directory_from(value: Option<OsString>, runtime: impl FnOnce() -> Opti
 /// The checkout this crate was built from: a compile-time path that no
 /// installed system has, kept for development binaries under `target/`.
 /// It is the manifest directory's grandparent itself, not `DIR/../..`:
-/// `data-directory' and the other runtime directories are directory names
+/// `data-directory` and the other runtime directories are directory names
 /// as GNU's are, so file names built from them compare equal to their
 /// expansions (find-func's library completion, bug#43393's test).
 fn build_root() -> PathBuf {
@@ -281,8 +295,8 @@ fn env_read(form: &str, name: &[u8], value: Option<&OsString>) {
     match class(Fact::Env(name), None) {
         // A compile process (`Mode::Record`) pins nothing: a per-process
         // name it reads is an input like any other.
-        FactClass::P if capturing() => p_read(Fact::Env(name), format!("env {shown} ({form})")),
-        _ => record("env", json!({"form": form, "name": encoded(name), "value": value.map(|v| encoded(v.as_bytes()))})),
+        FactClass::P if capturing() => p_read(Fact::Env(name), &format!("env {shown} ({form})")),
+        _ => record("env", json!({"form": form, "name": encoded(name), "value": value.map(|v| encoded(v.as_encoded_bytes()))})),
     }
 }
 
@@ -298,7 +312,8 @@ pub const LAUNCH_MARKERS: [&str; 4] =
     ["ROMACS_WORLD_BUILD", "ROMACS_WORLD_LOCK_FD", "ROMACS_COMPILE_RECORD", "ROMACS_COMPILE_PARENT"];
 
 fn is_marker(name: &OsStr) -> bool {
-    LAUNCH_MARKERS.iter().any(|marker| name == *marker)
+    // Windows names a variable in either case.
+    LAUNCH_MARKERS.iter().any(|marker| if cfg!(windows) { name.eq_ignore_ascii_case(marker) } else { name == *marker })
 }
 
 /// Variable NAME of the environment as this process's own lookups and its
@@ -321,6 +336,7 @@ fn with_markers<R>(f: impl FnOnce(&mut Vec<(&'static str, OsString)>) -> R) -> R
 /// acts on its marker once (a lock descriptor has one owner, a parent one
 /// watch), so a second take finds none, as a removed variable did.
 // HOST(take): takes a launch marker once: host input (the environment) a second take no longer sees
+#[must_use]
 pub fn take_marker(name: &str) -> Option<OsString> {
     debug_assert!(LAUNCH_MARKERS.contains(&name), "{name} is not a launch marker");
     with_markers(|markers| markers.iter().position(|(m, _)| *m == name).map(|at| markers.remove(at).1))
@@ -328,6 +344,7 @@ pub fn take_marker(name: &str) -> Option<OsString> {
 
 /// Whether launch marker NAME is there to take.
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn has_marker(name: &str) -> bool {
     debug_assert!(LAUNCH_MARKERS.contains(&name), "{name} is not a launch marker");
     with_markers(|markers| markers.iter().any(|(m, _)| *m == name))
@@ -338,6 +355,7 @@ pub fn has_marker(name: &str) -> bool {
 /// (the terminal's shell, by the keeper); `command`'s children have it
 /// already.
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn inherited_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os().filter(|(name, _)| !is_marker(name)).collect()
 }
@@ -347,7 +365,7 @@ pub fn inherited_env() -> Vec<(OsString, OsString)> {
 // HOST(pure): reads the environment, the arguments or a path: a query
 pub fn env_snapshot() -> Vec<(OsString, OsString)> {
     if building() {
-        p_read(Fact::Environment, "environment".into());
+        p_read(Fact::Environment, "environment");
     }
     crate::host_calls::counted("environment", inherited_env)
 }
@@ -370,7 +388,9 @@ pub enum EnvList {
 pub fn lisp_env(list: EnvList, name: &[u8]) {
     if building() {
         let form = match list { EnvList::Process => "process", EnvList::Initial => "initial", EnvList::Explicit => "explicit" };
-        env_read(form, name, env_var(OsStr::from_bytes(name)).as_ref());
+        // A name that is none of the system's names no variable.
+        let value = super::os_string(name).and_then(|name| env_var(&name));
+        env_read(form, name, value.as_ref());
     }
 }
 
@@ -432,24 +452,45 @@ mod tests {
         let tree = dir.join("install/share/romacs");
         for sub in ["lisp", "etc"] {
             std::fs::create_dir_all(tree.join(sub)).unwrap();
+            #[cfg(unix)]
             std::os::unix::fs::symlink(Path::new("share/romacs").join(sub), dir.join("install").join(sub)).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(Path::new(r"share\romacs").join(sub), dir.join("install").join(sub)).unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&tree, dir.join("link")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&tree, dir.join("link")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("install"), dir.join("current")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("install"), dir.join("current")).unwrap();
         let tree = std::fs::canonicalize(&tree).unwrap();
         for name in ["install/share/romacs", "link", "install", "current"] {
             assert_eq!(true_tree(&dir.join(name)), tree, "{name}");
         }
         std::fs::create_dir_all(dir.join("other/etc")).unwrap();
         std::fs::create_dir(dir.join("mixed")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(tree.join("lisp"), dir.join("mixed/lisp")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(tree.join("lisp"), dir.join("mixed/lisp")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("other/etc"), dir.join("mixed/etc")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("other/etc"), dir.join("mixed/etc")).unwrap();
         assert_eq!(true_tree(&dir.join("mixed")), std::fs::canonicalize(dir.join("mixed")).unwrap());
         std::fs::create_dir_all(dir.join("renamed/custom-lisp")).unwrap();
         std::fs::create_dir(dir.join("renamed/etc")).unwrap();
         std::fs::create_dir(dir.join("aliased")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("renamed/custom-lisp"), dir.join("aliased/lisp")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("renamed/custom-lisp"), dir.join("aliased/lisp")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("renamed/etc"), dir.join("aliased/etc")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("renamed/etc"), dir.join("aliased/etc")).unwrap();
         assert_eq!(true_tree(&dir.join("aliased")), std::fs::canonicalize(dir.join("aliased")).unwrap(), "lisp/ under another name");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -501,7 +542,7 @@ mod tests {
         let root = build_root();
         let watched = [root.join("crates/romacs-vm/src/prims"), root.join(".git")];
         let probes: Vec<_> = trace["records"].as_array().unwrap().iter()
-            .filter(|r| r["kind"] == "probe" && watched.iter().any(|p| decoded(&r["path"]).as_deref() == Some(p.as_os_str().as_bytes())))
+            .filter(|r| r["kind"] == "probe" && watched.iter().any(|p| decoded(&r["path"]).as_deref() == Some(p.as_os_str().as_encoded_bytes())))
             .map(|r| r["probe"].as_str().unwrap_or("").to_owned())
             .collect();
         assert!(!probes.is_empty(), "the tree checks are recorded");
@@ -525,7 +566,10 @@ mod tests {
         std::fs::create_dir(build.join(".git")).unwrap();
         let runtime = dir.join("runtime");
         std::fs::create_dir(&runtime).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&checkout, runtime.join(SOURCE_LINK)).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&checkout, runtime.join(SOURCE_LINK)).unwrap();
         let found = |value: Option<&Path>, runtime: &Path| {
             source_directory_from(value.map(|v| v.as_os_str().to_owned()), || Some(runtime.to_path_buf()), &build)
         };
@@ -557,7 +601,7 @@ mod tests {
         let trace = leave_build().expect("a build trace");
         assert_eq!(found, None);
         let named: Vec<_> = trace["records"].as_array().unwrap().iter()
-            .filter(|r| decoded(&r["path"]).is_some_and(|p| p.starts_with(checkout.as_os_str().as_bytes())))
+            .filter(|r| decoded(&r["path"]).is_some_and(|p| p.starts_with(checkout.as_os_str().as_encoded_bytes())))
             .collect();
         assert!(named.is_empty(), "records of the checkout: {named:?}");
         let _ = std::fs::remove_dir_all(&dir);

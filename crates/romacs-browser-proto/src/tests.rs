@@ -133,6 +133,7 @@ fn a_popup_is_clipped_to_its_view() {
     assert_eq!(clip((i32::MIN, i32::MIN), (u32::MAX, u32::MAX)), Some(frame::Clip { source: (1 << 31, 1 << 31), target: (0, 0), size: (800, 600) }));
 }
 
+#[cfg(unix)]
 mod stage {
     use crate::stage::{HELPER, Runtime, find, stage};
     use std::path::Path;

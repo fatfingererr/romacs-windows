@@ -53,7 +53,10 @@
 (defface romacs-term-exited '((t :inherit warning))
   "A terminal's state in its mode line once its program has exited.")
 
-(defvar romacs-term-shell nil "Shell override; nil uses $SHELL, or /bin/sh when unset or empty.")
+(defvar romacs-term-shell nil
+  "Shell override; nil uses $SHELL, or /bin/sh when unset or empty.
+On Windows nil uses the user's command prompt (%ComSpec%).  A name with no
+folder is looked up on PATH, as \"powershell\".")
 (defvar romacs-term-mode-hook nil "Normal hook run in a terminal buffer once it has its session.")
 (defvar romacs-term-exit-hook nil "Normal hook run in a terminal buffer when its program exits.")
 (defvar romacs-term-close-hook nil "Normal hook run in a terminal buffer when its native session closes.")
@@ -138,8 +141,10 @@ changing this outside Customize.")
     (define-key map [127] 'romacs-term-send-key)
     map)
   "Keys in free mode that snap back to the cursor and send to the program.")
+(defvar romacs-term-navigation-map (make-sparse-keymap)
+  "Additional navigation keys active only in a terminal window's free mode.")
 (defvar romacs-term--away
-  (list 'keymap romacs-term-away-map romacs-term-mode-map romacs-term-yank-map)
+  (list 'keymap romacs-term-navigation-map romacs-term-away-map romacs-term-mode-map romacs-term-yank-map)
   "Local keymap for free mode.")
 
 (defun romacs-term--route-map (route)

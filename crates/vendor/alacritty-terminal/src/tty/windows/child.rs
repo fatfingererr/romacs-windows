@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::io::Error;
 use std::num::NonZeroU32;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::ptr;
@@ -10,9 +11,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use polling::os::iocp::{CompletionPacket, PollerIocpExt};
 use polling::{Event, Poller};
 
-use windows_sys::Win32::Foundation::{BOOLEAN, FALSE, HANDLE};
+use windows_sys::Win32::Foundation::{BOOLEAN, FALSE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessId, INFINITE, RegisterWaitForSingleObject, UnregisterWait,
+    GetExitCodeProcess, GetProcessId, INFINITE, RegisterWaitForSingleObject, UnregisterWaitEx,
     WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE,
 };
 
@@ -53,12 +54,14 @@ pub struct ChildExitWatcher {
     wait_handle: AtomicPtr<c_void>,
     event_rx: mpsc::Receiver<ChildEvent>,
     interest: Arc<Mutex<Option<Interest>>>,
-    child_handle: AtomicPtr<c_void>,
+    /// Romacs: closed after the wait on it is over (`drop`).
+    child: OwnedHandle,
     pid: Option<NonZeroU32>,
 }
 
 impl ChildExitWatcher {
-    pub fn new(child_handle: HANDLE) -> Result<ChildExitWatcher, Error> {
+    pub fn new(child: OwnedHandle) -> Result<ChildExitWatcher, Error> {
+        let child_handle = child.as_raw_handle() as HANDLE;
         let (event_tx, event_rx) = mpsc::channel();
 
         let mut wait_handle: HANDLE = ptr::null_mut();
@@ -88,7 +91,7 @@ impl ChildExitWatcher {
                 event_rx,
                 interest,
                 pid,
-                child_handle: AtomicPtr::from(child_handle),
+                child,
                 wait_handle: AtomicPtr::from(wait_handle),
             })
         }
@@ -99,7 +102,11 @@ impl ChildExitWatcher {
     }
 
     pub fn register(&self, poller: &Arc<Poller>, event: Event) {
-        *self.interest.lock().unwrap() = Some(Interest { poller: poller.clone(), event });
+        let first = self.interest.lock().unwrap().replace(Interest { poller: poller.clone(), event });
+        // Romacs: an end that came before anyone listened told no one, so the first to listen looks.
+        if first.is_none() {
+            poller.post(CompletionPacket::new(event)).ok();
+        }
     }
 
     pub fn deregister(&self) {
@@ -115,7 +122,7 @@ impl ChildExitWatcher {
     /// If you terminate the process using this handle, the terminal will get a
     /// timeout error, and the child watcher will emit an `Exited` event.
     pub fn raw_handle(&self) -> HANDLE {
-        self.child_handle.load(Ordering::Relaxed) as HANDLE
+        self.child.as_raw_handle() as HANDLE
     }
 
     /// Retrieve the Process ID associated to the underlying child process.
@@ -126,15 +133,19 @@ impl ChildExitWatcher {
 
 impl Drop for ChildExitWatcher {
     fn drop(&mut self) {
+        // Romacs: a callback under way is waited for, as it reads the process's handle.
         unsafe {
-            UnregisterWait(self.wait_handle.load(Ordering::Relaxed) as HANDLE);
+            UnregisterWaitEx(
+                self.wait_handle.load(Ordering::Relaxed) as HANDLE,
+                INVALID_HANDLE_VALUE,
+            );
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::AsHandle;
     use std::process::Command;
     use std::sync::Arc;
     use std::time::Duration;
@@ -149,7 +160,8 @@ mod tests {
         let poller = Arc::new(Poller::new().unwrap());
 
         let mut child = Command::new("cmd.exe").spawn().unwrap();
-        let child_exit_watcher = ChildExitWatcher::new(child.as_raw_handle() as HANDLE).unwrap();
+        let watched = child.as_handle().try_clone_to_owned().unwrap();
+        let child_exit_watcher = ChildExitWatcher::new(watched).unwrap();
         child_exit_watcher.register(&poller, Event::readable(PTY_CHILD_EVENT_TOKEN));
 
         child.kill().unwrap();

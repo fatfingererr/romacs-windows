@@ -13,8 +13,7 @@
 //!   [`romacs_display_protocol::font::ResolvedCharGlyph`] bindings.
 //!
 //! No Lisp value crosses this boundary, and none can: the crate does not
-//! depend on any evaluator. Layout and rendering both depend on it, which is
-//! why the renderer's font helpers live here too.
+//! depend on any evaluator. Layout and rendering both depend on it.
 //!
 //! Foreign calls stay in their safe wrappers, `fc` (Fontconfig) and
 //! `probe::variations` (`FreeType`'s variation calls); unsafe code anywhere
@@ -24,17 +23,25 @@
 
 pub mod cluster;
 pub mod entity;
-pub mod font_match;
+#[cfg(unix)]
 #[expect(unsafe_code, reason = "the Fontconfig C API, wrapped once for the catalog")]
 mod fc;
+#[cfg(unix)]
 mod fontconfig_catalog;
+#[cfg(windows)]
+mod windows_catalog;
+/// The platform's font catalog: Fontconfig on Unix, the Windows font folders
+/// (read table by table) on Windows. Both answer the same questions.
+#[cfg(unix)]
+pub(crate) use fontconfig_catalog as catalog;
+#[cfg(windows)]
+pub(crate) use windows_catalog as catalog;
 mod frame;
 pub mod instance;
 pub mod probe;
 mod resolver;
 mod style;
 pub mod subpixel;
-pub mod system;
 
 pub use romacs_layout_input::{Alternatives, FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, OpenedDefFont, OtfSpec};
 pub use frame::{PublishedFace, publish_face_text};
@@ -46,12 +53,7 @@ pub use style::{FontRequest, StyleScore, style_score};
 ///
 /// Registration is additive. Resolvers created afterwards observe it; an
 /// existing resolver keeps the answers it already cached.
-/// Load the platform font catalog (Fontconfig's configuration and cache),
-/// which every resolver shares, so a later caller finds it loaded.
-pub fn load_catalog() {
-    let _ = fontconfig_catalog::handle();
-}
-
+#[must_use]
 pub fn register_font_file(path: &std::path::Path) -> bool {
-    fontconfig_catalog::register_font_file(path)
+    catalog::register_font_file(path)
 }

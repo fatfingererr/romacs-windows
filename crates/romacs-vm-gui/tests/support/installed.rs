@@ -14,10 +14,13 @@
 //! current, or builds it again when its Lisp changed. The build's own
 //! executable keeps no world beside it, so the tests of a user's own store
 //! see none.
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// The installed executable, its batch world prepared.
+/// The installed executable, its batch world prepared where world images
+/// can be made (`romacs_vm::world::arena::images_possible`); elsewhere its
+/// sessions boot from source, as an installation with no world does.
 pub fn romacs() -> &'static str {
     static INSTALLED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     INSTALLED.get_or_init(|| install().into_os_string().into_string().unwrap())
@@ -26,6 +29,9 @@ pub fn romacs() -> &'static str {
 fn install() -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("installed");
     let exe = lay_out(&root);
+    if !romacs_vm::world::arena::images_possible() {
+        return exe;
+    }
     let home = root.join("home");
     let output = std::process::Command::new(&exe)
         .arg("--world-store").arg(exe.with_file_name("romacs-vm-gui.worlds")).args(["--world-build", "--batch"])
@@ -54,15 +60,30 @@ fn lay_out(root: &Path) -> PathBuf {
         std::fs::write(&linked, &identity).unwrap();
     }
     let (share, tree) = (root.join("share/romacs"), Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    #[cfg(windows)] // a link's target holds no `/` or `..` there
+    let tree = std::path::absolute(tree).unwrap();
     if std::fs::read_link(&share).ok().as_deref() != Some(tree.as_path()) {
         let _ = std::fs::remove_file(&share);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&share);
         std::fs::create_dir_all(root.join("share")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&tree, &share).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&tree, &share).unwrap();
     }
     exe
 }
 
 /// What tells this build's executable from a rebuilt one.
+#[cfg(windows)]
+fn identity(exe: &Path) -> String {
+    let meta = std::fs::metadata(exe).unwrap();
+    format!("{} {:?}", meta.len(), meta.modified().unwrap())
+}
+
+/// What tells this build's executable from a rebuilt one.
+#[cfg(unix)]
 fn identity(exe: &Path) -> String {
     let meta = std::fs::metadata(exe).unwrap();
     format!("{} {} {} {}.{}", meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())

@@ -3665,13 +3665,15 @@ wish to overrule other, higher priority settings."
 (defun org-agenda-remove-marked-text (property &optional value)
   "Delete all text marked with VALUE of PROPERTY.
 VALUE defaults to t."
-  (let (beg)
+  (let ((pos (point-min))
+	beg)
     (setq value (or value t))
-    (while (setq beg (text-property-any (point-min) (point-max)
+    (while (setq beg (text-property-any pos (point-max)
 					property value))
       (delete-region
        beg (or (next-single-property-change beg property)
-	       (point-max))))))
+	       (point-max)))
+      (setq pos beg))))
 
 (defun org-agenda-add-entry-text ()
   "Add entry text to agenda lines.
@@ -4349,6 +4351,13 @@ and agenda spans 7 or 14 days.")
 (defvar org-starting-day nil) ; local variable in the agenda buffer
 (defvar org-arg-loc nil) ; local variable
 
+(defun org-agenda--concat-chunks (chunks)
+  "Concatenate reversed list of entry lists CHUNKS without mutating inputs."
+  (let (res)
+    (dolist (chunk (nreverse chunks) (nreverse res))
+      (dolist (item chunk)
+        (push item res)))))
+
 ;;;###autoload
 (defun org-agenda-list (&optional arg start-day span with-hour)
   "Produce a daily/weekly view from all files in variable `org-agenda-files'.
@@ -4491,7 +4500,8 @@ items if they have an hour specification like [h]h:mm."
 		(setq rtn (apply #'org-agenda-get-day-entries
 				 file date
 				 org-agenda-entry-types)))))
-	    (setq rtnall (append rtnall rtn)))) ;; all entries
+	    (when rtn (push rtn rtnall)))) ;; all entries
+	(setq rtnall (org-agenda--concat-chunks rtnall))
 	(when (or rtnall org-agenda-show-all-dates)
 	  (setq day-cnt (1+ day-cnt))
 	  (insert
@@ -4865,7 +4875,8 @@ is active."
 			(push txt ee)
 			(goto-char (max (1- end) last-search-end))))))))))
 	(setq rtn (nreverse ee))
-	(setq rtnall (append rtnall rtn)))
+	(when rtn (push rtn rtnall)))
+      (setq rtnall (org-agenda--concat-chunks rtnall))
       (org-agenda--insert-overriding-header
 	(with-temp-buffer
 	  (insert "Search words: ")
@@ -4971,7 +4982,8 @@ for a keyword.  A numeric prefix directly selects the Nth keyword in
 	(catch 'nextfile
 	  (org-check-agenda-file file)
 	  (setq todo-entries (org-agenda-get-day-entries file today :todo))
-	  (setq all-todo-entries (append all-todo-entries todo-entries))))
+	  (when todo-entries (push todo-entries all-todo-entries))))
+      (setq all-todo-entries (org-agenda--concat-chunks all-todo-entries))
       (org-agenda--insert-overriding-header
         (with-temp-buffer
 	  (insert "Global list of TODO items of type: ")
@@ -5061,9 +5073,10 @@ The prefix arg TODO-ONLY limits the search to TODO entries."
 			 (error "No such file %s" file)))
 	  (if (not buffer)
 	      ;; If file does not exist, error message to agenda
-	      (setq rtn (list
-			 (format "ORG-AGENDA-ERROR: No such org-file %s" file))
-		    rtnall (append rtnall rtn))
+	      (push (setq rtn
+			  (list
+			   (format "ORG-AGENDA-ERROR: No such org-file %s" file)))
+		    rtnall)
 	    (with-current-buffer buffer
 	      (unless (derived-mode-p 'org-mode)
 		(error "Agenda file %s is not in Org mode" file))
@@ -5076,7 +5089,8 @@ The prefix arg TODO-ONLY limits the search to TODO entries."
 		  (setq rtn (org-scan-tags 'agenda
 					   matcher
 					   org--matcher-tags-todo-only))
-		  (setq rtnall (append rtnall rtn))))))))
+		  (when rtn (push rtn rtnall))))))))
+      (setq rtnall (org-agenda--concat-chunks rtnall))
       (org-agenda--insert-overriding-header
         (with-temp-buffer
 	  (insert "Headlines with TAGS match: ")
@@ -10508,14 +10522,77 @@ When ARG is greater than one mark ARG lines."
 		    (length org-agenda-bulk-marked-entries)))
 	  (t (message "No entry to unmark here")))))
 
+(defun org-agenda--bulk-flush-toggles (unmarked added)
+  "Update `org-agenda-bulk-marked-entries' from UNMARKED table and ADDED list."
+  (let (remaining kept-added)
+    (dolist (e org-agenda-bulk-marked-entries)
+      (unless (gethash e unmarked)
+        (push e remaining)))
+    (dolist (pair added)
+      (let ((u (gethash (cdr pair) unmarked)))
+        (when (or (not u) (> (car pair) u))
+          (push (cdr pair) kept-added))))
+    (setq org-agenda-bulk-marked-entries
+          (nconc (nreverse kept-added) (nreverse remaining)))))
+
 (defun org-agenda-bulk-toggle-all ()
   "Toggle all marks for bulk action."
   (interactive)
-  (save-excursion
-    (goto-char (point-min))
-    (while (ignore-errors
-	     (goto-char (next-single-property-change (point) 'org-hd-marker)))
-      (org-agenda-bulk-toggle))))
+  (if (use-region-p)
+      (save-excursion
+        (goto-char (point-min))
+        (while (ignore-errors
+                 (goto-char (next-single-property-change (point) 'org-hd-marker)))
+          (org-agenda-bulk-toggle)))
+    (let ((unmarked (make-hash-table :test #'equal))
+          (mark-str (propertize org-agenda-bulk-mark-char
+                                'face (org-get-todo-face "TODO")))
+          (step 0)
+          added last-action pos)
+      (unwind-protect
+          (save-excursion
+            (goto-char (point-min))
+            (while (setq pos (next-single-property-change (point) 'org-hd-marker))
+              (goto-char pos)
+              (if (org-agenda-bulk-marked-p)
+                  (let ((bol (line-beginning-position)))
+                    (org-agenda-bulk-remove-overlays bol (+ 2 bol))
+                    (setq step (1+ step)
+                          last-action 'unmark)
+                    (puthash (org-get-at-bol 'org-hd-marker) step unmarked)
+                    (end-of-line 1)
+                    (or (let ((p (next-single-property-change (point) 'txt)))
+                          (and p (goto-char p)))
+                        (forward-line 1))
+                    (while (and (get-char-property (point) 'invisible)
+                                (not (eobp)))
+                      (forward-line 1)))
+                (unless (org-get-at-bol 'org-agenda-diary-link)
+                  (let* ((m (org-get-at-bol 'org-hd-marker))
+                         (bol (line-beginning-position))
+                         ov)
+                    (unless m (user-error "Nothing to mark at point"))
+                    (setq step (1+ step)
+                          last-action 'mark)
+                    (push (cons step m) added)
+                    (setq ov (make-overlay bol (+ 2 bol)))
+                    (overlay-put ov 'before-string mark-str)
+                    (org-overlay-display ov " " nil 'evaporate)
+                    (overlay-put ov 'type 'org-marked-entry-overlay)
+                    (end-of-line 1)
+                    (or (let ((p (next-single-property-change (point) 'org-hd-marker)))
+                          (and p (goto-char p)))
+                        (forward-line 1))
+                    (while (and (get-char-property (point) 'invisible)
+                                (not (eobp)))
+                      (forward-line 1)))))))
+        (when (> step 0)
+          (org-agenda--bulk-flush-toggles unmarked added)))
+      (when last-action
+        (message (if (eq last-action 'unmark)
+                     "%d entries left marked for bulk action"
+                   "%d entries marked for bulk action")
+                 (length org-agenda-bulk-marked-entries))))))
 
 (defun org-agenda-bulk-toggle ()
   "Toggle the mark at point for bulk action."
@@ -10579,6 +10656,29 @@ option for Org buffers."
   :version "27.1"
   :package-version '(Org . "9.4")
   :group 'org-agenda)
+
+(defun org-agenda--index-bulk-markers (entries)
+  "Index first agenda positions of ENTRIES by `org-hd-marker' identity.
+Returns (TABLE . LIVE-MARKERS).  Uses an `eq' hash table so source-buffer
+edits that shift marker positions do not invalidate hash lookups;
+callers verify the property and fall back to `text-property-any'."
+  (let* ((size (length entries))
+         (wanted (make-hash-table :test #'eq :size size))
+         (index (make-hash-table :test #'eq :size size))
+         (pos (point-min))
+         (end (point-max))
+         live-markers)
+    (dolist (e entries)
+      (puthash e t wanted))
+    (while (< pos end)
+      (let ((m (get-text-property pos 'org-hd-marker)))
+        (when (and m (gethash m wanted) (not (gethash m index)))
+          (let ((live (copy-marker pos)))
+            (puthash m live index)
+            (push live live-markers))))
+      (setq pos (or (next-single-property-change pos 'org-hd-marker nil end)
+                    end)))
+    (cons index live-markers)))
 
 (defun org-agenda-bulk-action (&optional arg)
   "Execute an remote-editing action on all marked entries.
@@ -10752,19 +10852,36 @@ The prefix arg is passed through to the command if possible."
 				       (buffer-name (marker-buffer b))))))))
 
       ;; Now loop over all markers and apply CMD.
-      (let ((processed 0)
-	    (skipped 0))
-	(dolist (e entries)
-	  (let ((pos (text-property-any (point-min) (point-max) 'org-hd-marker e)))
-	    (if (not pos)
-		(progn (message "Skipping removed entry at %s" e)
-		       (cl-incf skipped))
-	      (goto-char pos)
-	      (let (org-loop-over-headlines-in-active-region) (funcall cmd))
-	      ;; `post-command-hook' is not run yet.  We make sure any
-	      ;; pending log note is processed.
-	      (when org-log-setup (org-add-log-note))
-	      (cl-incf processed))))
+      (let* ((processed 0)
+	     (skipped 0)
+	     (indexed (when (nthcdr 8 entries)
+			(org-agenda--index-bulk-markers entries)))
+	     (pos-index (car indexed))
+	     (live-markers (cdr indexed)))
+	(unwind-protect
+	    (dolist (e entries)
+	      (let* ((cached (and pos-index (gethash e pos-index)))
+		     (cpos (and cached
+				(eq (marker-buffer cached) (current-buffer))
+				(marker-position cached)))
+		     (pos (if (and cpos
+				   (>= cpos (point-min))
+				   (< cpos (point-max))
+				   (eq (get-text-property cpos 'org-hd-marker) e))
+			      cpos
+			    (text-property-any (point-min) (point-max)
+					       'org-hd-marker e))))
+		(if (not pos)
+		    (progn (message "Skipping removed entry at %s" e)
+			   (cl-incf skipped))
+		  (goto-char pos)
+		  (let (org-loop-over-headlines-in-active-region) (funcall cmd))
+		  ;; `post-command-hook' is not run yet.  We make sure any
+		  ;; pending log note is processed.
+		  (when org-log-setup (org-add-log-note))
+		  (cl-incf processed))))
+	  (dolist (m live-markers)
+	    (set-marker m nil)))
 	(when redo-at-end (org-agenda-redo))
 	(unless org-agenda-persistent-marks (org-agenda-bulk-unmark-all))
 	(message "Acted on %d entries%s%s"

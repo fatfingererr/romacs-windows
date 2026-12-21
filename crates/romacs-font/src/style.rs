@@ -3,9 +3,7 @@
 //! GNU `font_score` (src/font.c) compares GNU style numerics — the
 //! `weight_table`/`slant_table`/`width_table` values — and orders properties
 //! lexicographically by `face-font-selection-order` (default: width, size,
-//! weight, slant). The inherited `romacs-layout-engine/src/font/selection.rs`
-//! encodes the same policy over core's style enums; a parity test in
-//! layout-engine pins the two together until those enums leave core.
+//! weight, slant).
 
 use romacs_display_protocol::font::FontSlantKind;
 
@@ -36,16 +34,19 @@ impl FontRequest {
         }
     }
 
+    #[must_use]
     pub fn with_weight(mut self, weight: u16) -> Self {
         self.weight = weight;
         self
     }
 
+    #[must_use]
     pub fn with_slant(mut self, slant: FontSlantKind) -> Self {
         self.slant = slant;
         self
     }
 
+    #[must_use]
     pub fn with_width(mut self, width: u16) -> Self {
         self.width = width;
         self
@@ -71,8 +72,8 @@ pub(crate) struct RequestKey {
     pixel_size_bits: u32,
 }
 
-/// GNU `weight_table` numeric for a CSS weight, via the same CSS buckets as
-/// `romacs_core::face::FontWeight::from_css_weight`.
+/// GNU `weight_table` numeric for a CSS weight, bucketing CSS weights as
+/// GNU's `weight_table` names them.
 pub(crate) fn gnu_weight(css: u16) -> u16 {
     match css {
         0..=150 => 0,
@@ -106,6 +107,7 @@ pub(crate) fn gnu_width(class: u16) -> u16 {
 
 /// OS/2 width class for a Fontconfig `FC_WIDTH` value (the same numerics as
 /// GNU's `width_table`), bucketed as layout's Fontconfig adapter does.
+#[cfg(any(unix, test))]
 pub(crate) fn width_class_from_fontconfig(width: i32) -> u16 {
     match width {
         i32::MIN..=56 => 1,
@@ -121,6 +123,7 @@ pub(crate) fn width_class_from_fontconfig(width: i32) -> u16 {
 }
 
 /// CSS weight for a Fontconfig `FC_WEIGHT` value.
+#[cfg(any(unix, test))]
 pub(crate) fn css_weight_from_fontconfig(weight: i32) -> u16 {
     match weight {
         i32::MIN..=20 => 100,
@@ -158,6 +161,7 @@ pub struct StyleScore {
 impl StyleScore {
     /// GNU font.c:2133-2142 packs all style distances with bitwise OR.
     /// Shifts can overlap after duplicate orders; height remains deferred/zero.
+    #[must_use]
     pub fn ordered(self, state: romacs_layout_input::FontSelectionState) -> (u32, u32) {
         let [width, _height, weight, slant] = state.shifts();
         (self.compatibility,
@@ -171,6 +175,7 @@ impl StyleScore {
 /// width classes). Size does not
 /// participate: every candidate the resolver scores is scalable, for which
 /// GNU's size distance is zero.
+#[must_use]
 pub fn style_score(
     compatibility: u32,
     weight: u16,

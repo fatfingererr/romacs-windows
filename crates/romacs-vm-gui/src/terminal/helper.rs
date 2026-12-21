@@ -2,13 +2,18 @@
 //!
 //! One process per terminal: owns the PTY, the shell, and the Alacritty
 //! emulator. Speaks Protocol v4 exclusively over a conversation socketpair
-//! received across descriptor 3 (`CONTROL`).
+//! received across descriptor 3 (`CONTROL`). On Windows the PTY is a
+//! pseudoconsole, and the conversation its standard input and output.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as OwnedFd;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -21,13 +26,25 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, KeyboardModes, NamedColor, Rgb};
 use alacritty_terminal::{Term, tty};
-use romacs_record::{Decoder, Hello, Reader, channel, record};
+#[cfg(unix)]
+use romacs_record::channel;
+use romacs_record::{Decoder, Hello, Reader, record};
 
+#[cfg(windows)]
+use super::pipes_windows::{self as channel, Stream as UnixStream};
 use super::proto::{self, Cell, Damage, Row, State, kind};
 use super::publication::Publisher;
 use super::sideband::{self, Directory, Tap};
 
+#[cfg(windows)]
+#[path = "helper_windows.rs"]
+mod side;
+#[cfg(windows)]
+pub use side::run;
+
+#[cfg(unix)]
 pub const CONTROL: i32 = 3;
+#[cfg(unix)]
 pub const SLAVE: i32 = 4;
 
 enum Wake {
@@ -143,25 +160,53 @@ fn row_of(row: &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Ce
 
 /// A fresh random token for OSC 7577 (`OSC7577_TOKEN`), or None.
 fn resume_token() -> Option<String> {
-    use std::fmt::Write;
+    #[cfg(unix)]
     use std::io::Read;
     let mut bytes = [0u8; 16];
+    #[cfg(windows)]
+    romacs_vm::host::random_source().and_then(|mut random| random.read_exact(&mut bytes)).ok()?;
+    #[cfg(unix)]
     std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut bytes)).ok()?;
-    Some(bytes.iter().fold(String::with_capacity(32), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    }))
+    Some(data_encoding::HEXLOWER.encode(&bytes))
 }
 
 /// This machine's name, for telling a remote OSC 7 host from a local one.
+#[cfg(target_os = "linux")]
 fn local_host() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|name| name.trim().to_owned()).unwrap_or_default()
 }
 
+/// This machine's name (uname's nodename), for telling a remote OSC 7 host
+/// from a local one.
+#[cfg(target_os = "macos")]
+fn local_host() -> String { rustix::system::uname().nodename().to_string_lossy().into_owned() }
+
+/// This machine's name, for telling a remote OSC 7 host from a local one.
+#[cfg(windows)]
+fn local_host() -> String { romacs_vm::host::machine_name().unwrap_or_default() }
+
+/// Process PID's working directory, by /proc.
+#[cfg(target_os = "linux")]
 fn read_proc_cwd(pid: i32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/cwd"))
         .ok()
         .and_then(|path| path.into_os_string().into_string().ok())
+}
+
+/// Process PID's working directory, by `proc_pidinfo`: macOS has no /proc.
+#[cfg(target_os = "macos")]
+fn read_proc_cwd(pid: i32) -> Option<String> {
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>();
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    // UNSAFE(no crate in Cargo.lock wraps libproc's proc_pidinfo)
+    // SAFETY: INFO is SIZE writable bytes; the call fills at most SIZE of them,
+    // and a zeroed proc_vnodepathinfo is a valid value of its plain C fields.
+    let info = unsafe {
+        let filled = libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size.try_into().ok()?);
+        (usize::try_from(filled).ok()? == size).then(|| info.assume_init())?
+    };
+    let path: Vec<u8> = info.pvi_cdir.vip_path.as_flattened().iter().map(|&c| c.cast_unsigned()).take_while(|&b| b != 0).collect();
+    String::from_utf8(path).ok().filter(|path| !path.is_empty())
 }
 
 struct Terminal {
@@ -171,7 +216,11 @@ struct Terminal {
     finished: mpsc::Receiver<()>,
     running: bool,
     size: Size,
-    child: Option<OwnedFd>,
+    #[cfg(unix)]
+    child: Option<romacs_keeper::spawn::Pidfd>,
+    #[cfg(windows)]
+    child: Option<Arc<tty::Session>>,
+    #[cfg(unix)]
     foreground: Option<(std::fs::File, i32)>,
     title: Option<String>,
     directory: Directory,
@@ -181,6 +230,7 @@ struct Terminal {
     clipboard: Option<String>,
 }
 
+#[cfg_attr(windows, expect(unused_variables, reason = "no keeper hands a helper its pty on Windows"))]
 fn open_pty(
     shell: &str,
     size: Size,
@@ -195,17 +245,28 @@ fn open_pty(
     if let Some(token) = token {
         env.insert("OSC7577_TOKEN".into(), token.into());
     }
+    #[cfg(windows)]
+    let shell = side::shell_line(shell, cwd.as_deref())?;
+    #[cfg(unix)]
     let shell = if shell.is_empty() {
         std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
     } else {
         shell.into()
     };
     let options = tty::Options {
+        #[cfg(unix)]
         shell: Some(tty::Shell::new(shell, vec!["-i".into()])),
+        #[cfg(windows)]
+        shell: Some(tty::Shell::new(shell, Vec::new())),
         working_directory: cwd,
         drain_on_exit: true,
         env,
+        #[cfg(windows)]
+        escape_args: false,
     };
+    #[cfg(windows)]
+    return tty::new(&options, size.window(), 0).map_err(|e| e.to_string());
+    #[cfg(unix)]
     match kept {
         Some((master, slave)) => {
             let ws = rustix::termios::Winsize { ws_row: size.1, ws_col: size.0, ws_xpixel: 0, ws_ypixel: 0 };
@@ -232,12 +293,20 @@ impl Terminal {
             listener.clone(),
         )));
         let cwd = std::env::current_dir().ok();
+        // Windows does not let a folder go that a process is in: the shell alone is in the terminal's, not
+        // this process, nor the console's, which starts where this one is.
+        #[cfg(windows)]
+        let _ = std::env::current_exe().map(|own| own.parent().map(std::env::set_current_dir));
         let token = resume_token();
         let pty = open_pty(shell, size, cwd.clone(), kept, token.as_deref())?;
+        #[cfg(windows)]
+        let child = pty.session();
+        #[cfg(unix)]
         let shell_pid = pty.child().id().cast_signed();
+        #[cfg(unix)]
         let foreground = pty.file().try_clone().ok().map(|master| (master, shell_pid));
-        let pid = rustix::process::Pid::from_raw(shell_pid).ok_or("the shell has no pid")?;
-        let child = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        let child = romacs_keeper::spawn::Pidfd::open(shell_pid).map_err(|e| e.to_string())?;
         let mut event_loop = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| e.to_string())?;
         let sideband = sideband::Shared::default();
         event_loop.set_tap(Box::new(Tap::new(token, sideband.clone())));
@@ -250,7 +319,9 @@ impl Terminal {
             let _ = wake.try_send(());
         });
         Ok(Self {
-            term, channel, events, finished, running: true, size, child: Some(child), foreground,
+            term, channel, events, finished, running: true, size, child: Some(child),
+            #[cfg(unix)]
+            foreground,
             title: None, directory: Directory::new(cwd.and_then(|p| p.into_os_string().into_string().ok())),
             local_host: local_host(), sideband, bell: 0, clipboard: None,
         })
@@ -333,7 +404,8 @@ impl Terminal {
     }
 
     /// Whether the shell is in the foreground, and the foreground process
-    /// with its `/proc` directory (else the shell's).
+    /// with its working directory (else the shell's).
+    #[cfg(unix)]
     fn probe(&self) -> (bool, Option<(i32, String)>) {
         let Some((master, shell_pid)) = self.foreground.as_ref().filter(|_| self.running) else { return (false, None) };
         let fg_pid = rustix::termios::tcgetpgrp(master).ok().map(|g| g.as_raw_nonzero().get());
@@ -376,16 +448,20 @@ impl Terminal {
             clipboard: self.clipboard.take(),
             side: sideband::lock(&self.sideband).publish(self.directory.host.clone()),
         };
-        let (primary, alternate) = term.grids_mut();
-        publisher.capture(primary, alternate, active_alt, history, state, revision, row_of)
+        publisher.capture(term.grids_mut(), active_alt, history, state, revision, row_of)
     }
 
+    #[cfg(unix)]
     fn shutdown(&mut self) {
-        use rustix::process::{Signal, pidfd_send_signal};
+        use romacs_keeper::spawn::signal;
         let Some(child) = self.child.take() else { return };
-        let _ = pidfd_send_signal(&child, Signal::HUP);
+        // The event loop's thread reaps the shell. On Linux the pidfd names
+        // it for good; on macOS a signal goes by pid once its queue says it
+        // has not exited, so one sent just as the shell exits and is
+        // reaped could reach a process given its pid in between.
+        let _ = signal(&child, None, libc::SIGHUP);
         if self.finished.recv_timeout(Duration::from_secs(1)).is_err() {
-            let _ = pidfd_send_signal(&child, Signal::KILL);
+            let _ = signal(&child, None, libc::SIGKILL);
             let _ = self.channel.send(Msg::Shutdown);
             let _ = self.finished.recv_timeout(Duration::from_millis(500));
         }
@@ -622,6 +698,7 @@ impl Helper {
     }
 }
 
+#[cfg(unix)]
 fn accept(control: UnixStream, wake: crossbeam_channel::Sender<Wake>) {
     std::thread::spawn(move || {
         let mut current = None::<UnixStream>;
@@ -653,20 +730,27 @@ fn accept(control: UnixStream, wake: crossbeam_channel::Sender<Wake>) {
 ///
 /// # Errors
 /// Returns an error if descriptor 3 is missing or spawning the shell fails.
+#[cfg(unix)]
 pub fn run(shell: &str) -> Result<(), String> {
     // UNSAFE(inherited descriptors 3 and 4 have no safe adoption API)
     // SAFETY: a helper is started with its control socket at descriptor 3, owned solely here.
     let control = UnixStream::from(unsafe { OwnedFd::from_raw_fd(CONTROL) });
     // UNSAFE(inherited descriptor 4 existence check requires fcntl F_GETFD before adoption)
     // SAFETY: F_GETFD checks whether descriptor 4 is open; if so the spawner placed the PTY slave there.
-    let mut slave = unsafe { (libc::fcntl(SLAVE, libc::F_GETFD) >= 0).then(|| OwnedFd::from_raw_fd(SLAVE)) };
+    let slave = unsafe { (libc::fcntl(SLAVE, libc::F_GETFD) >= 0).then(|| OwnedFd::from_raw_fd(SLAVE)) };
     control
         .as_fd()
         .try_clone_to_owned()
         .map_err(|_| "a terminal helper needs its control socket at descriptor 3")?;
     let (wake, woken) = crossbeam_channel::unbounded();
-    let (notify, notified) = crossbeam_channel::bounded(1);
     accept(control, wake.clone());
+    serve(shell, slave, &wake, &woken)
+}
+
+/// Run SHELL, on SLAVE if there is one, for the conversations and records
+/// that come by WOKEN, until closed.
+fn serve(shell: &str, mut slave: Option<OwnedFd>, wake: &crossbeam_channel::Sender<Wake>, woken: &crossbeam_channel::Receiver<Wake>) -> Result<(), String> {
+    let (notify, notified) = crossbeam_channel::bounded(1);
     let mut helper = Helper::default();
     loop {
         let tick = helper.idle_tick().map_or_else(crossbeam_channel::never, crossbeam_channel::after);
@@ -679,7 +763,7 @@ pub fn run(shell: &str) -> Result<(), String> {
             Some(Wake::Terminal) => helper.dirty = true,
             Some(Wake::Conversation(stream)) => {
                 helper.conversations += 1;
-                helper.conversation = Conversation::open(helper.conversations, stream, &wake);
+                helper.conversation = Conversation::open(helper.conversations, stream, wake);
             }
             Some(Wake::Record(id, record, fds)) => {
                 if !helper.record(id, record, fds, shell, &notify, &mut slave)? {
@@ -700,6 +784,11 @@ pub fn run(shell: &str) -> Result<(), String> {
             None => {}
         }
         helper.publish();
+        // The one there is was the control too, whichever end gave it up.
+        #[cfg(windows)]
+        if helper.conversation.is_none() {
+            break;
+        }
     }
     if let Some(terminal) = &mut helper.terminal {
         terminal.shutdown();

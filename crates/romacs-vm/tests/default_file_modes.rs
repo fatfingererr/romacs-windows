@@ -1,12 +1,12 @@
 //! `default-file-modes` and `set-default-file-modes` (fileio.c): the process
 //! umask, which is process-wide, so this target runs alone in its process.
 use romacs_vm::Vm;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+include!("support/eval_signal.rs");
 
-fn eval(vm: &mut Vm, text: &str) -> String {
-    vm.eval_source(text)
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("ERROR {e}"))
+fn eval(vm: &mut Vm, source: &str) -> String {
+    eval_signal(vm, source, "ERROR")
 }
 
 /// Pinned GNU: the modes round-trip through the mask, a directory made
@@ -29,6 +29,7 @@ fn default_file_modes_set_the_mask_new_files_get() {
              (set-default-file-modes old)))"));
     assert_eq!(set, "(nil 448 448)");
     assert_eq!(eval(&mut vm, "(default-file-modes)"), original, "restored");
+    #[cfg(unix)]
     assert_eq!(std::fs::metadata(dir.join("made")).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(eval(&mut vm, "(condition-case err (set-default-file-modes \"700\") (error err))"),
                r#"(wrong-type-argument fixnump "700")"#);

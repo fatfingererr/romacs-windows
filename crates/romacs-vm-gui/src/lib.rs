@@ -1,6 +1,7 @@
 //! The editor's library: its Lisp setup, command loop glue, fonts and terminal
 //! service, which the program and the integration tests share. The process
-//! itself (the event loop, the paint path, worlds, the client) is `main.rs''s.
+//! itself (the event loop, the paint path, worlds, the client) is `main.rs`'s.
+pub mod bundled_fonts;
 pub mod command;
 pub mod echo;
 pub mod eval_last_sexp;
@@ -12,12 +13,22 @@ pub mod loading;
 pub mod loadup;
 pub mod measure;
 pub mod native;
+// The browser helper (CEF) runs over Unix sockets and descriptors, and is not
+// available on Windows yet: a Windows session attaches no browser host, so its
+// primitives refuse, and nothing pretends to run it.
+#[cfg(unix)]
 mod browser_link;
+#[cfg(unix)]
 mod browser_log;
+#[cfg(unix)]
 mod browser_mirror;
+#[cfg(unix)]
 mod browser_mouse;
+#[cfg(unix)]
 mod browser_prompts;
+#[cfg(unix)]
 pub mod browser_service;
+#[cfg(unix)]
 mod browser_start;
 pub mod presentation;
 pub mod quit;
@@ -38,3 +49,15 @@ mod test_home;
 static ALLOCATOR: romacs_vm::world::arena::Arena = romacs_vm::world::arena::Arena;
 #[cfg(test)]
 mod test_world;
+#[cfg(windows)]
+#[cfg(test)]
+#[path = "../../romacs-vm/tests/support/os_windows.rs"]
+mod os_windows;
+#[cfg(windows)]
+#[cfg(test)]
+#[path = "../tests/support/children_windows.rs"]
+mod children;
+
+#[cfg(test)]
+#[path = "../tests/support/evaluator.rs"]
+mod evaluator;

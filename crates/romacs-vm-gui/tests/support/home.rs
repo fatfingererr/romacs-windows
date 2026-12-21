@@ -3,6 +3,7 @@
 //! (the terminal keeper, the server) through `process-environment`, which
 //! would otherwise be the developer's own, or a HOME every test of a check
 //! slot shares.
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -21,6 +22,7 @@ pub fn private_home(vm: &mut romacs_vm::Vm, name: &str) -> PathBuf {
             std::fs::create_dir_all(&path).unwrap();
             serde_json::to_string(&format!("{variable}={}", path.display())).unwrap()
         });
+    #[cfg(unix)]
     std::fs::set_permissions(home.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
     vm.eval_source(&format!("(setq process-environment (append (list {}) process-environment))", entries.join(" ")))
         .unwrap();

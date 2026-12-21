@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
@@ -52,6 +53,7 @@ def workspace(root):
         'crates/romacs-vm-gui/tests/compiled_lisp_install.rs': '',
         'crates/romacs-vm-gui/src/batch.rs': '',
         'crates/romacs-vm/src/world/store.rs': '',
+        'crates/romacs-vm/src/world/store/keyed.rs': '',
         'crates/romacs-vm/src/compiled_lisp/tree.rs': '',
         'crates/romacs-vm/src/request_code.rs': '',
         'crates/romacs-vm/src/closure_key.rs': '',
@@ -84,6 +86,58 @@ class Select(unittest.TestCase):
 
     def select(self, *paths, **options):
         return impact.select(paths, self.root, self.metadata, **options)
+
+    def test_desktop_change_reaches_its_python_suite_without_rust(self):
+        names = ['assets/romacs.desktop', 'tools/install-desktop', 'README.md',
+                 'tools/tests/test_install_desktop.py']
+        answer = self.select(*names)
+        self.assertEqual(answer['filter'], '')
+        self.assertEqual(answer['python'], ['tools/tests/test_install_desktop.py'])
+        mixed = self.select(*names, 'crates/romacs-vm/src/gc.rs')
+        self.assertEqual(mixed['python'], answer['python'])
+        self.assertEqual(mixed['filter'], self.select('crates/romacs-vm/src/gc.rs')['filter'])
+        self.assertTrue(self.select(*names, 'tools/unmapped')['everything'])
+        self.assertTrue(self.select('crates/romacs-display-runtime/assets/romacs.desktop')['filter'])
+
+    def test_worktree_pruning_reaches_its_isolated_git_suite(self):
+        answer = self.select('tools/worktree-prune')
+        self.assertEqual(answer['filter'], '')
+        self.assertEqual(answer['python'], ['tools/tests/test_worktree_prune.py'])
+
+    def test_lint_runner_has_a_quick_suite_only(self):
+        self.assertEqual(impact.python_files(['tools/romacs-lint'], quick=True), ['tools/tests/test_romacs_lint.py'])
+        self.assertTrue(self.select('tools/romacs-lint')['everything'])
+
+    def test_a_change_to_git_queries_runs_their_callers_in_the_edit_loop(self):
+        paths = ['tools/lib/git_changes.py']
+        self.assertEqual(impact.python_files(paths, quick=True), [
+            'tools/tests/test_agents_md.py', 'tools/tests/test_dev_check.py',
+            'tools/tests/test_gate_changed.py', 'tools/tests/test_impact.py'])
+        self.assertTrue(self.select(*paths)['everything'])
+
+    def test_install_checks_both_consumers_and_host_tests_use_their_owner(self):
+        self.assertEqual(impact.python_files(['tools/install.sh']),
+                         ['tools/tests/test_cef_packaging.py', 'tools/tests/test_install.py'])
+        paths = impact.quick_paths(['tools/tests/test_elisp_runner.py'])
+        self.assertEqual(paths, {'crates/romacs-vm/tests/elisp_runner.rs'})
+        self.assertFalse(impact.python_files(paths, quick=True))
+
+    def test_quick_uses_direct_targets_and_keeps_unmapped_paths_visible(self):
+        plan = impact.quick_runs(['crates/romacs-vm/src/gc.rs', 'crates/romacs-vm-gui/tests/scaling.rs'],
+                                 self.root, self.metadata)
+        self.assertEqual(plan, [('romacs-vm', ['--lib'], 'all()'),
+                                ('romacs-vm-gui', ['--test', 'all'], 'binary_id(=romacs-vm-gui::all) & test(/^(scaling)::/)')])
+        self.assertIsNone(impact.quick_runs(['Cargo.lock'], self.root, self.metadata))
+
+    def test_quick_builds_only_the_targets_it_names(self):
+        names = ['crates/romacs-vm/' + path for path in
+                 ('src/request_code.rs', 'tests/quit_async.rs', 'tests/pane_header.rs', 'tests/plain.rs')]
+        (package, flags, rule), = impact.quick_runs(names, self.root, self.metadata)
+        self.assertEqual(package, 'romacs-vm')
+        self.assertEqual(flags, ['--lib', '--test', 'all', '--test', 'gnu', '--test', 'plain'])
+        for term in ('kind(lib)', '::all)', '::gnu)', '::plain)', 'quit_async', 'pane_header'):
+            self.assertIn(term, rule)
+        self.assertNotIn('lisp_tree_compiles', rule)
 
     def test_a_crates_source_reaches_its_tests_and_its_dependents(self):
         found = self.select('crates/romacs-vm/src/gc.rs')
@@ -189,6 +243,26 @@ class Select(unittest.TestCase):
         self.assertEqual(found['lisp'], ['lisp/session/x.el'])
         self.assertEqual(set(found['harnesses']), set(impact.HARNESSES))
 
+    def test_select_scans_sources_once_per_data_tree_per_call(self):
+        paths = ('lisp/z.el', 'test/b.el', 'lisp/a.el', 'test/a.el')
+        dirs, _ = impact.workspace(self.metadata)
+
+        def packages():
+            sources = Mock(wraps=impact.rust_sources(self.root, dirs))
+            with patch.object(impact, 'rust_sources', return_value=sources):
+                found = self.select(*paths, landing=True)
+            self.assertEqual(found['lisp'], sorted(paths))
+            self.assertEqual(sources.items.call_count, 2)
+            return found['packages']
+
+        first = packages()
+        self.assertEqual(first['romacs-vm'], 'reads lisp/ (lisp/a.el)')
+        self.assertEqual(first['romacs-display-runtime'], 'reads test/ (test/a.el)')
+        reader = self.root / 'crates/romacs-vm/tests/support/gnu_lisp.rs'
+        self.addCleanup(reader.write_text, reader.read_text())
+        reader.write_text('')
+        self.assertNotIn('romacs-vm', packages())
+
     def test_a_gated_test_runs_only_for_its_paths(self):
         gated, install = 'romacs-vm-gui::lisp_tree_compiles', 'romacs-vm-gui::compiled_lisp_install'
         both = f'{impact.test_file(install)} | {impact.test_file(gated)}'
@@ -209,6 +283,7 @@ class Select(unittest.TestCase):
                 self.assertNotIn(gated, self.select(path)['leave'])
         # An installer's tree compile runs for the store, the world store, batch.rs and main.rs.
         for path in ('crates/romacs-vm/src/compiled_lisp/tree.rs', 'crates/romacs-vm/src/world/store.rs',
+                     'crates/romacs-vm/src/world/store/keyed.rs',
                      'crates/romacs-vm-gui/src/batch.rs', 'crates/romacs-vm-gui/src/main.rs',
                      'crates/romacs-vm-gui/tests/compiled_lisp_install.rs'):
             with self.subTest(path):
@@ -228,6 +303,7 @@ class Select(unittest.TestCase):
         self.assertNotIn('startup_failed', self.select('crates/romacs-vm-gui/src/fonts.rs')['harnesses'])
         self.assertIn('live_update', self.select('lisp/session/romacs-live.el')['harnesses'])
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
+        self.assertIn('agent', self.select('lisp/agents/service/romacs-agent-service-peer.el')['harnesses'])
         self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
         headless = self.select('tools/lib/headless.py')
         self.assertFalse(headless['everything'])
@@ -277,12 +353,12 @@ class Select(unittest.TestCase):
     def test_default_and_explicit_non_landing_keep_the_original_json_bytes(self):
         # Digests of the original selector's JSON, including field order and whitespace.
         cases = {
-            'crates/romacs-vm/src/gc.rs': '55f3811b8547193f57535725b121911c2b39654a0b040a5e0e8555ef633930f1',
-            'lisp/vm/insdel.el': 'cfd482e605dabf700ade1b7720523ff441563f07b8719edde83a18760b2c587a',
-            'crates/romacs-vm-gui/src/loading.rs': '8f16fd4e3dc702bd6f83a534e686b6a3d63aac7a094b4983ae3f9235f1bda547',
+            'crates/romacs-vm/src/gc.rs': 'cfe12c66af22fb94d455a4c3e7be6d0022d5d1bc314660574c6798417447cc50',
+            'lisp/vm/insdel.el': '67fc06bd95f6c65c9fa5fb5a18fc2e3893a84193768cbb7b01209dcc48f5a5e7',
+            'crates/romacs-vm-gui/src/loading.rs': '64020e1a8da5fb65b9660a7de67bf6d70fc6ad7a8c29b669b4a4723244422364',
             'crates/romacs-vm-gui/harness/live_oracle.py': '85add523a815d87a0618cb009358b603d3f6ccf2fe3bd5d3393ecb92ec65af0b',
-            'lisp/emacs-lisp/macroexp.el': '2f51f5c89f6ea77298c8e2b2f725cf0a7a805aa8f43e3f76cbf78cb6e8af3ff4',
-            'crates/romacs-vm/src/compiled_lisp/tree.rs': '1fdddcf02193021fd55c5938fac103601c3159f6a3ac315cbcd6a2bd53e8048c',
+            'lisp/emacs-lisp/macroexp.el': '4accf966af910ef02d23c1557e05cc099e974db26e251a6a2ada9c639e49f9b5',
+            'crates/romacs-vm/src/compiled_lisp/tree.rs': '8d4521cb995ba4076c08b9b86a102e7e3522bf6208668dba14a6405bb8bfc69e',
         }
         for path, digest in cases.items():
             with self.subTest(path):

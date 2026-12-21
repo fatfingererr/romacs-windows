@@ -1,6 +1,7 @@
 //! A keeper that does not answer stops no command: C-g ends any wait on
 //! it, as it ends every other wait of a busy evaluator (`quit_async.rs`),
 //! and leaves the session attached with what it holds.
+#![cfg(unix)] // the keeper, which Windows has not
 use romacs_keeper::proto::{kind, Row};
 use romacs_keeper::spawn::Status;
 use romacs_record::{Decoder, Handle, Record, Writer};
@@ -11,6 +12,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+include!("support/eval_or_error.rs");
 
 /// How soon after the press the wait must have ended.
 const PROMPT: Duration = Duration::from_millis(250);
@@ -22,13 +24,6 @@ fn busy_vm() -> (Vm, Arc<QuitSignal>) {
     vm.share_quit_signal(signal.clone());
     vm.enter_busy();
     (vm, signal)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap_or_else(|e| format!("ERROR {e}")),
-        Err(e) => format!("ERROR {e}"),
-    }
 }
 
 /// SOURCE's printed value, C-g pressed 200 ms into it; asserts that the

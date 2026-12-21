@@ -1,4 +1,4 @@
-;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites
+;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
@@ -122,8 +122,8 @@ and the reader use by default.")
 (load "indent.el" nil t t)
 ;; GNU cl-generic, loaded through Romacs's type-query bridge.
 (require 'romacs-cl-generic)
-;; cl-print's closure method walks body slots VM2 closures do not expose
-;; (VM2-CLOSEQ1).
+;; Print closures in *Backtrace* and ERT without exposing their slots
+;; (VM2-CLOSEQ1, VM2-ERT-BATCH1).
 (with-eval-after-load 'cl-print (require 'romacs-cl-print))
 ;; One walk for every frame's locals (ledger/divergences DBG-GET-FRAMES).
 (with-eval-after-load 'backtrace (require 'romacs-backtrace))
@@ -144,19 +144,9 @@ and the reader use by default.")
 (require 'romacs-function-documentation)
 (load "emacs-lisp/seq.el" nil t t)
 (load "emacs-lisp/nadvice.el" nil t t)
-;; VM2 code is compiled when defined: `byte-compile' of a function value
-;; returns it (VM2-BYTECOMP1).
+;; Romacs compiles functions when defined, so `byte-compile' returns an
+;; existing function value unchanged (VM2-BYTECOMP1).
 (require 'romacs-bytecomp)
-;; GNU cl-print reads an interpreted function's slots, which Romacs's
-;; closures keep private (VM2-ERT-BATCH1): whenever cl-print loads (debug.el's
-;; *Backtrace*, ERT), they print through the owned method instead.
-(with-eval-after-load 'cl-print (require 'romacs-cl-print))
-;; One walk for every frame's locals (ledger/divergences DBG-GET-FRAMES).
-(with-eval-after-load 'backtrace (require 'romacs-backtrace))
-;; SCRAM's key derivation natively (VM2-SCRAM1).
-(with-eval-after-load 'sasl-scram-rfc (require 'romacs-sasl-scram))
-;; Gnus's shipped data is in `data-directory' (VM2-ETC1).
-(with-eval-after-load 'nnheader (require 'romacs-nnheader))
 ;; package.el and package-vc.el install; their long work runs in a worker VM
 ;; in a session (romacs-package.el).  GNU's own test suite, which
 ;; `EMACS_TEST_DIRECTORY' marks, tests them as they are.
@@ -200,6 +190,8 @@ and load nothing when none is."
 (load "romacs-help.el" nil t t)
 ;; GNU's eval.c `funcall-with-delayed-message', over a timer.
 (load "romacs-eval.el" nil t t)
+;; GNU primitives absent by design signal why, not `void-function'.
+(load "romacs-absent.el" nil t t)
 (load "font-core.el" nil t t)
 (load "emacs-lisp/syntax.el" nil t t)
 ;; The syntax summaries' switches (ledger/divergences VM2-SYNTAX-SUMMARIES).
@@ -259,6 +251,12 @@ and load nothing when none is."
 (load "romacs-menu.el" nil t t)
 ;; loadup.el:363, after the window system's file.
 (load "mwheel.el" nil t t)
+;; loadup.el's Windows section: of it Romacs keeps w32-fns.el's shells,
+;; which `shell-quote-argument' asks there, and ls-lisp.el, which lists a
+;; directory where there is no ls; before elisp-mode, as GNU's.
+(when (eq system-type 'windows-nt)
+  (load "w32-fns.el" nil t t)
+  (load "ls-lisp.el" nil t t))
 (load "progmodes/elisp-mode.el" nil t t)
 (load "emacs-lisp/float-sup.el" nil t t)
 (load "vc/vc-hooks.el" nil t t)
@@ -430,6 +428,17 @@ no wrapper forms."
                   (funcall thunk)
                 (eval (car (or saved (get symbol 'standard-value)))))))
     (funcall (or (get symbol 'custom-set) #'set-default) symbol val)))
+(defun romacs--messages-buffer-start ()
+  "Make the *Messages* buffer every session starts with, as GNU does.
+emacs.c main logs an empty message, which makes the buffer, so
+`kill-buffer' and `other-buffer' may fall back on it and batch has it
+too; normal-top-level (startup.el:736) puts it in `messages-buffer-mode'
+with *scratch*'s directory.  Romacs's log (lisp/vm/message.el) would
+otherwise make it only at the first message."
+  (let ((dir default-directory))
+    (with-current-buffer (get-buffer-create messages-buffer-name)
+      (messages-buffer-mode)
+      (setq default-directory (or dir (expand-file-name "~/"))))))
 (defun romacs-batch-startup ()
   "Take the per-process steps of startup.el's `command-line', as batch does.
 The per-user directory is found as `normal-top-level' finds it, then the
@@ -453,6 +462,7 @@ and `after-init-time' its clock."
         ;; The frame init_display made; a window session has none
         ;; (lisp/session/romacs-gui-loadup.el).
         (setq terminal-frame (selected-frame))
+        (romacs--messages-buffer-start)
         (romacs--startup-environment)
         (let ((user-emacs-directory-warning nil))
           (mapc #'romacs--reevaluate-delayed-setting romacs-loadup-delayed-init-variables))
@@ -470,6 +480,12 @@ A session that takes its own after the chain's sets it to them
 Preloaded so batch invocations avoid compiling the top-level wrapper form
 on every process start."
   (catch 'top-level
+    ;; The host moves startup switches ahead of the actions, as sort_args does.
+    (while (member (car args) '("--no-site-file" "-no-site-file"
+                                "--no-x-resources" "-no-x-resources"))
+      (if (member (pop args) '("--no-site-file" "-no-site-file"))
+          (setq site-run-file nil)
+        (setq inhibit-x-resources t)))
     (setq command-line-args (cons (expand-file-name invocation-name invocation-directory) (copy-sequence args))
           command-line-default-directory default-directory)
     (if quick

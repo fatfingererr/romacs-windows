@@ -1,0 +1,120 @@
+Romacs for Windows: developer preview
+=====================================
+
+A Lisp machine and editor, with Claude Code and Codex sessions inside it.
+This is a preview for developers, not a public release. Keep copies of files
+you care about.
+
+Needs: 64-bit (x86-64) Windows 10, version 1903, or later. Tried on Windows 11
+Home, build 26300, on one computer with the maker's graphics drivers; nothing
+else has been tried. Nothing has to be installed: the C runtime these programs
+use is part of Windows.
+
+Start
+-----
+1. Extract the whole zip to a folder of your own, for example
+   C:\Users\You\Romacs. Any name will do, spaces included.
+2. Open romacs.cmd.
+
+A console window opens with the editor. Leave it open: closing it closes
+Romacs. Windows may warn that the program is not signed; it is not.
+
+Romacs writes nothing in its own folder. Your settings, history and agent
+sessions are under your user folder.
+
+  C-x C-f   open a file          C-x C-s   save
+  C-g       stop what runs       C-x C-c   leave
+  M-x       run a command by name
+
+The first C-g asks a program Romacs waits for to stop. One that does not is
+ended by the second.
+
+Agents
+------
+Claude Code or Codex must be installed and signed in first, as their makers
+describe. Romacs uses your sign-in; it keeps no password or key. Git is
+needed for separate worktrees and for going back to a checkpoint.
+
+  M-x romacs-agent-start   start a session in this folder
+  M-x romacs-agents        all sessions
+
+Romacs asks you before an agent runs a command or changes a file, when the
+agent's program asks Romacs. Claude Code and Codex have permission settings of
+their own: what they allow by those, Romacs is not asked. An agent that started
+another may answer that one's questions, and allow its commands, for it; Romacs
+records that an agent answered, not you. To let Romacs allow every command and
+change an agent asks it (questions and plans still come to you), put this in
+your init file before you start one:
+
+  (setq romacs-agent-approval-policy 'allow)
+
+None of this is a sandbox: agents run as you, with all your rights.
+
+Claude Code is used unless your init file names others:
+
+  (setq romacs-agent-providers
+        '(("claude" . "~/.claude") ("codex" . "~/.codex")))
+
+Your init file is .config\romacs\init.el in your user folder.
+
+Sessions end with the editor. To let them go on without it, put this in your
+init file, before you start one:
+
+  (setq romacs-agent-host-supervision 'detached)
+
+Then:
+- A session goes on when the editor closes, and is there when you open Romacs
+  again. It ends when you sign out of Windows.
+- It runs until you stop it. An idle one is not put to sleep.
+- STOPPING IS NOT ALWAYS THE END: a session stopped while a message still
+  waits is started again to take it. Look at the session list after stopping.
+- What a session asked you stays yours: an editor opened later, whatever it is
+  set to, does not answer it. One set to allow allows the session's next run,
+  unless that run takes up a turn that asked you.
+
+Update
+------
+1. Stop your agent sessions, and close Romacs.
+2. Extract the new zip to a new folder, and start it from there.
+3. Remove the old folder. Windows refuses while a session still runs from it.
+
+Sessions, settings and history stay, as they are not in the folder.
+
+If a session says it cannot be reached
+--------------------------------------
+Its supervisor still runs, and was started by an earlier Romacs, or by one
+opened "as administrator" while this one is not, or the other way round. Stop
+the session where it was started, or sign out of Windows. Its history stays.
+
+Terminals
+---------
+`M-x romacs-term' opens your command prompt. For another shell set
+`romacs-term-shell', to "powershell" say. Closing a terminal ends the shell
+and the console programs in it; a program with a window of its own goes on.
+In a folder of another machine (/ssh:HOST:/...) the terminal is there, by the
+ssh that comes with Windows. It ends when the connection does.
+
+What Windows itself keeps to itself: the mouse in terminal programs, and
+curly underlines. The terminal's folder follows `cd' only where the shell
+reports it, as Microsoft describes for Windows Terminal.
+
+Not there yet on Windows
+------------------------
+Terminals that outlive Romacs, network connections from Lisp (and so packages
+from archives, and mail), the browser, worker machines and saved images of the
+machine, which make starting faster on Linux. Romacs says so when you ask for
+one, and in a PDF file's window.
+
+Text that older console programs write in the language of the system, such as
+Chinese from `dir', may show wrong. Programs that write UTF-8 are right.
+
+Licence
+-------
+Romacs is free software under the GNU General Public License, version 3 or
+later (COPYING). It is a modified version of GNU Emacs (NOTICE). Other parts
+have their own licences (licenses\, share\romacs\etc, share\romacs\assets).
+Portions of this software are copyright (C) 2023 The FreeType Project
+(www.freetype.org). All rights reserved. The tables in share\romacs\lisp made
+from the Unicode Character Database are under Unicode's licence (Unicode-3.0,
+whose text is in licenses\THIRD-PARTY.txt).
+BUILD-INFO.txt names the source revision these programs were built from.

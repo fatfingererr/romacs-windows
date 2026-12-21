@@ -9,7 +9,6 @@ pub(super) struct ScrollTarget {
     pub frame: u64,
     pub height: f32,
     pub scale: f64,
-    pub x11_factor: f64,
     pub modifiers: u32,
     pub device: Option<DeviceId>,
 }
@@ -30,11 +29,11 @@ pub(super) struct ScrollInput {
 /// DELTA's units and amounts, pixels in logical ones at SCALE.
 fn units_of(delta: MouseScrollDelta, scale: f64) -> Option<(Units, f64, f64)> {
     Some(match delta {
-        MouseScrollDelta::LineDelta(x, y) => (Units::Lines, x as f64, y as f64),
+        MouseScrollDelta::LineDelta(x, y) => (Units::Lines, f64::from(x), f64::from(y)),
         // XI2 gives no word on the device: a wheel turns whole
         // increments, a touchpad parts of them.
-        MouseScrollDelta::ContinuousLineDelta(x, y) if x.fract() == 0.0 && y.fract() == 0.0 => (Units::Lines, x as f64, y as f64),
-        MouseScrollDelta::ContinuousLineDelta(x, y) => (Units::Continuous, x as f64, y as f64),
+        MouseScrollDelta::ContinuousLineDelta(x, y) if x.fract() == 0.0 && y.fract() == 0.0 => (Units::Lines, f64::from(x), f64::from(y)),
+        MouseScrollDelta::ContinuousLineDelta(x, y) => (Units::Continuous, f64::from(x), f64::from(y)),
         MouseScrollDelta::PixelDelta(p) => (Units::Pixels, p.x / scale, p.y / scale),
         _ => return None,
     })
@@ -64,14 +63,13 @@ impl ScrollInput {
             return None;
         }
         if units == Units::Continuous {
-            if !target.height.is_finite() || target.height <= 0.0 || !target.x11_factor.is_finite()
-            {
+            if !target.height.is_finite() || target.height <= 0.0 {
                 self.reset();
                 return None;
             }
             // XI2 units are wheel increments, not physical pixels. GNU/GTK
             // choose distance using the logical viewport, independent of DPI.
-            let distance = (target.height as f64).powf(2.0 / 3.0) * target.x11_factor;
+            let distance = f64::from(target.height).powf(2.0 / 3.0);
             x *= distance;
             y *= distance;
         }
@@ -82,7 +80,7 @@ impl ScrollInput {
         let mut output = [0.0; 2];
         for (axis, delta) in [x, y].into_iter().enumerate() {
             let sum = self.remainder[axis] + delta;
-            if !sum.is_finite() || sum.abs() > i32::MAX as f64 {
+            if !sum.is_finite() || sum.abs() > f64::from(i32::MAX) {
                 self.reset();
                 return None;
             }
@@ -96,7 +94,7 @@ impl ScrollInput {
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.reset();
         }
-        let [x, y] = output.map(|n| n as f32);
+        let [x, y] = output.map(romacs_display_protocol::px::narrow);
         if x == 0.0 && y == 0.0 {
             return None;
         }

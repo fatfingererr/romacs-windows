@@ -100,7 +100,9 @@
       (romacs-agent-kept-tests--write session-dir (romacs-agent-kept-tests--claude))
       (let ((socket (romacs-agent--host-socket romacs-agent-kept-tests--id)))
         (make-directory (file-name-directory socket) t)
-        (delete-process (make-network-process :name "romacs-kept-dead" :family 'local :service socket :server t))
+        ;; The lock its supervisor held, let go as it ended.
+        (write-region "" nil (expand-file-name "host.lock" session-dir) nil 'silent)
+        (delete-process (make-network-process :name "romacs-kept-dead" :family (romacs-mcp-endpoint-family socket) :service socket :server t))
         (should (file-exists-p socket))
         (let ((session (cl-letf (((symbol-function 'romacs-agent--attach)
                                   (lambda (&rest _) (ert-fail "attached where nothing answers"))))
@@ -112,7 +114,8 @@
   (romacs-agent-kept-tests--with
     (let* ((socket (romacs-agent--host-socket romacs-agent-kept-tests--id))
            (server (progn (make-directory (file-name-directory socket) t)
-                          (make-network-process :name "romacs-kept-live" :family 'local :service socket
+                          (set-file-modes (file-name-directory socket) #o700) ; as a supervisor makes it
+                          (make-network-process :name "romacs-kept-live" :family (romacs-mcp-endpoint-family socket) :service socket
                                                 :server t :noquery t))))
       (unwind-protect
           (progn (should (romacs-agent--supervisor-listens-p (romacs-agent--make :id romacs-agent-kept-tests--id
@@ -179,6 +182,48 @@
         (restart (lambda (child parent-id)
                    (should (equal (mapcar #'cadr (gethash parent-id romacs-agent-tools--pending)) '(5)))
                    (should (equal (mapcar #'car (romacs-agent-ends child)) '(5)))))))))
+
+(ert-deftest romacs-agent-kept-ends-prefer-live-results-and-preserve-ties ()
+  (let* ((live '((7 "live") (1 "old") (7 "later")))
+         (found (list '(2 "paid") '(7 "replay") '(4 "a") '(9 "new") '(4 "b")))
+         (before (copy-sequence found))
+         (session (romacs-agent--make :ends live))
+         (romacs-agent-tools--handed (make-hash-table :test #'eq)))
+    (puthash session 7 romacs-agent-tools--handed)
+    (romacs-agent--merge-ends session 2 found)
+    (should (equal (romacs-agent-ends session)
+                   '((9 "new") (7 "live") (7 "later") (4 "a") (4 "b") (1 "old"))))
+    (should (eq (cadr (romacs-agent-ends session)) (car live)))
+    (should (equal (romacs-agent-tools--unhanded session) '((9 "new"))))
+    (should (equal found before))))
+
+(ert-deftest romacs-agent-kept-uncertain-messages-stay-on-disk-in-queue-order ()
+  (romacs-agent-kept-tests--with
+    (let* ((id romacs-agent-kept-tests--id)
+           (file (romacs-agent-store--queued-file id))
+           (items (list (romacs-agent-item "first\nbody" :id "a" :position 1)
+                        (romacs-agent-item "sent" :id "b" :position 2)
+                        (romacs-agent-item "in flight" :id "c" :position 3 :held 'sending)
+                        (romacs-agent-item "last\ntail" :id "d" :position 4)))
+           (warnings nil) (before nil)
+           (romacs-agent-event-functions
+            (list (lambda (_ event)
+                    (when (plist-get event :unsure)
+                      (push event warnings)
+                      (setq before (mapcar #'romacs-agent-item-id (romacs-agent-store-queued id))))))))
+      (romacs-agent-store--queued-write-file file items)
+      (romacs-agent-mark id 'queued t)
+      (with-temp-file (expand-file-name "journal.jsonl" (file-name-directory file))
+        (insert "torn\n{\"seq\":2,\"in\":{\"romacsQueued\":\"b\",\"romacsJoined\":[\"c\"]}}\n"))
+      (let ((session (romacs-agent-load-session id)))
+        (should session)
+        (should-not (romacs-agent-queue session)))
+      (should (length= warnings 1))
+      (should (eq (plist-get (car warnings) :type) 'error))
+      (should (string-search "\"first\", \"in flight\", \"last\"." (plist-get (car warnings) :text)))
+      (should (equal before '("a" "b" "c" "d")))
+      (should (equal (mapcar #'romacs-agent-item-id (romacs-agent-store-queued id)) '("a" "c" "d")))
+      (should (file-exists-p (expand-file-name (concat id ".queued") (romacs-agent--marks-dir)))))))
 
 (ert-deftest romacs-agent-kept-a-failed-load-leaves-it-unknown ()
   (romacs-agent-kept-tests--with

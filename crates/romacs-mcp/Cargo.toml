@@ -17,5 +17,20 @@ path = "src/host.rs"
 romacs-json = { path = "../romacs-json" }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+# Where the companions and the editor meet on Windows (romacs_record::pipe), and
+# Windows's own calls no crate wraps safely: a pipe's overlapped reads and
+# writes (pipe_stream.rs), and for host_windows.rs the inherit flag and the
+# harness's job. The version and features the VM builds.
+[target.'cfg(windows)'.dependencies]
+romacs-record = { path = "../romacs-record" }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+# Denied, not forbidden, for host_windows.rs's and pipe_stream.rs's own calls
+# alone (`#[expect(unsafe_code)]`, Windows): the relays and
+# host_ring.rs forbid it, and main.rs and host.rs on every system but Windows.
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

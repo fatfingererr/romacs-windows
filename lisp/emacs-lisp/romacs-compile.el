@@ -3,8 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; The front end of Romacs's compiled Lisp, its analogue of
-;; `byte-compile-file', without bytecode: its artifacts hold VM2 code.
+;; The front end for compiled Lisp, Romacs's equivalent of
+;; `byte-compile-file'.
 ;; A compile process (`compiled_lisp' in Rust) calls
 ;; `romacs-compile--begin' on a file, then `romacs-compile--next' until
 ;; it returns `:eof'.  Each call reads one top-level form and walks it by
@@ -22,9 +22,8 @@
 ;;   `byte-hunk-handler's do, with their compile-time effects.
 ;;
 ;; It returns the forms to compile, each into one unit, with what the
-;; loader records of each.  Romacs's compiler then compiles them to VM2
-;; code; no byte code is made.  Compile-time evaluation happens here,
-;; once per compile, never at a compiled load.
+;; loader records of each.  Compile-time evaluation runs once here,
+;; before the compiler emits instructions for the VM.
 
 ;;; Code:
 
@@ -86,9 +85,15 @@ its `romacs-native-form' property (subr.el `save-match-data').")
        (eval expanded (romacs-compile--lexenv))
        expanded))))
 
-(defun romacs-compile--begin (file)
-  "Visit FILE for compiling, as `byte-compile-file' does (bytecomp.el:2240).
-Return nil, or why the file is not compiled."
+(defun romacs-compile--source-reason (buffer)
+  "Return why BUFFER must load from source, or nil to compile it."
+  (with-current-buffer buffer
+    (cond (no-byte-compile (format "no-byte-compile: %S" no-byte-compile))
+          ((not (eq (romacs-lexical-cookie) 'lex)) "lexical-binding: nil"))))
+
+(defun romacs-compile--visit-file (file)
+  "Read FILE and apply its safe local variables as `byte-compile-file' does.
+Return the compiler input buffer positioned at the start of FILE."
   (let ((buffer (get-buffer-create " *Compiler Input*")))
     (with-current-buffer buffer
       (erase-buffer)
@@ -99,19 +104,25 @@ Return nil, or why the file is not compiled."
                 (eq (coding-system-type last-coding-system-used) 5))
         (set-buffer-multibyte nil))
       (let ((buffer-file-name file)
-            (dmm (default-value 'major-mode))
+            (saved-mode (default-value 'major-mode))
             (enable-local-variables :safe)
             (enable-local-eval nil))
         (unwind-protect
             (progn
               (setq-default major-mode 'emacs-lisp-mode)
               (delay-mode-hooks (normal-mode t)))
-          (setq-default major-mode dmm)))
+          (setq-default major-mode saved-mode)))
       (setq buffer-read-only nil)
       (unless (or (local-variable-p 'lexical-binding) no-byte-compile)
         (setq-local lexical-binding nil))
       (setq default-directory (file-name-directory file))
       (goto-char (point-min)))
+    buffer))
+
+(defun romacs-compile--begin (file)
+  "Initialize the compiler and macro environment for FILE.
+Return nil, or why the file is not compiled."
+  (let ((buffer (romacs-compile--visit-file file)))
     ;; `byte-compile-close-variables': this process compiles one file.
     (setq romacs-compile--input buffer
           romacs-compile--file file
@@ -144,8 +155,7 @@ Return nil, or why the file is not compiled."
           byte-compile-bound-variables nil
           byte-compile-const-variables nil
           overriding-plist-environment nil)
-    (when-let* ((reason (buffer-local-value 'no-byte-compile buffer)))
-      (format "no-byte-compile: %S" reason))))
+    (romacs-compile--source-reason buffer)))
 
 (defun romacs-compile--next ()
   "Read and walk the next top-level form.
@@ -225,7 +235,9 @@ defines it (`romacs-compile--native')."
     (push name byte-compile-bound-variables)))
 
 (defun romacs-compile--file-form (form)
-  "`byte-compile-file-form': dispatch FORM on GNU's byte-hunk-handlers."
+  "Walk a top-level FORM by GNU's `byte-compile-file-form' rules.
+Most forms take effect before emission.  A bare `defvar' emits nothing,
+and `make-obsolete' takes effect after emission."
   (pcase form
     (`(,(or 'progn 'prog1) . ,body)
      (mapc #'romacs-compile--file-form body))
@@ -236,40 +248,40 @@ defines it (`romacs-compile--native')."
      (let ((byte-compile--suppressed-warnings
             (append (cadr warnings) byte-compile--suppressed-warnings)))
        (mapc #'romacs-compile--file-form body)))
+    (`(defvar ,name)
+     (romacs-compile--declare name))
+    (`(make-obsolete . ,args)
+     (romacs-compile--emit form)
+     (apply #'make-obsolete (mapcar #'eval args)))
+    (_
+     (romacs-compile--file-effect form)
+     (romacs-compile--emit form))))
+
+(defun romacs-compile--file-effect (form)
+  "Apply the compile-time effects of FORM before emitting it."
+  (pcase form
     (`(require . ,args)
-     (apply #'require (mapcar #'eval args))
-     (romacs-compile--emit form))
+     (apply #'require (mapcar #'eval args)))
     (`(autoload . ,args)
      ;; bytecomp.el:2632: an autoload of a macro, all constants, is made now.
      (when (and (seq-every-p #'macroexp-const-p args)
                 (memq (eval (nth 4 args)) '(t macro)))
-       (eval form))
-     (romacs-compile--emit form))
-    (`(defvar ,name)
-     (romacs-compile--declare name))
+       (eval form)))
     (`(,(or 'defvar 'defconst) ,name . ,_)
      (romacs-compile--declare name)
      (when (eq (car form) 'defconst)
-       (push name byte-compile-const-variables))
-     (romacs-compile--emit form))
-    (`(,(or 'defvaralias 'custom-declare-variable 'define-abbrev-table) ,name . ,_)
-     (pcase name (`',symbol (romacs-compile--declare symbol)))
-     (romacs-compile--emit form))
-    (`(make-obsolete . ,args)
-     (romacs-compile--emit form)
-     (apply #'make-obsolete (mapcar #'eval args)))
+       (push name byte-compile-const-variables)))
+    (`(,(or 'defvaralias 'custom-declare-variable 'define-abbrev-table) ',name . ,_)
+     (romacs-compile--declare name))
     (`(,(or 'function-put 'define-symbol-prop) ,fun ,prop ,value)
      (when (and (macroexp-const-p fun) (macroexp-const-p prop)
                 (or (macroexp-const-p value)
                     (eq (car-safe value) 'function)))
        ;; bytecomp records it in `overriding-plist-environment'; the
        ;; compile process is this file's alone, so it applies it.
-       (funcall (car form) (eval fun t) (eval prop t) (eval value (romacs-compile--lexenv))))
-     (romacs-compile--emit form))
+       (funcall (car form) (eval fun t) (eval prop t) (eval value (romacs-compile--lexenv)))))
     (`(defalias ',name ,definition . ,_)
-     (romacs-compile--defalias name definition)
-     (romacs-compile--emit form))
-    (_ (romacs-compile--emit form))))
+     (romacs-compile--defalias name definition))))
 
 (defun romacs-compile--defalias (name definition)
   "The compile-time effect of defining NAME as DEFINITION.
@@ -368,15 +380,10 @@ dynamically bound (`macroexp--unfold-lambda' then gives the call back)."
     (and (<= required count) (or rest (<= count (+ required optional))))))
 
 (defun romacs-compile--inline (form)
-  "FORM, expanded, with calls to inline functions open-coded or made to a frozen copy.
-A call (F ARGS...) of a defsubst this file defined becomes a `let' of
-its body (`romacs-compile--open-code'); any other becomes
-\(funcall \\='DEF ARGS...), DEF being F's current definition as
-`romacs-compile--definition' finds it.  Every lambda gets GNU's
-compiled docstring (bytecomp.el:3115)."
+  "Walk expanded FORM, inlining calls and folding constants.
+Give every lambda GNU's compiled docstring (bytecomp.el:3115)."
   (cond
-   ((not (consp form)) form)
-   ((memq (car form) '(quote interactive)) form)
+   ((or (atom form) (memq (car form) '(quote interactive))) form)
    ((eq (car form) 'function)
     (pcase form
       (`(function (lambda ,args . ,body))
@@ -386,9 +393,7 @@ compiled docstring (bytecomp.el:3115)."
    ((memq (car form) '(let let*))
     `(,(car form)
       ,(mapcar (lambda (binding)
-                 (if (consp binding)
-                     (cons (car binding) (mapcar #'romacs-compile--inline (cdr binding)))
-                   binding))
+                 (if (consp binding) (romacs-compile--inline-tail binding) binding))
                (cadr form))
       ,@(mapcar #'romacs-compile--inline (cddr form))))
    ((eq (car form) 'cond)
@@ -396,26 +401,29 @@ compiled docstring (bytecomp.el:3115)."
                         (cdr form))))
    ((eq (car form) 'condition-case)
     `(condition-case ,(nth 1 form) ,(romacs-compile--inline (nth 2 form))
-       ,@(mapcar (lambda (handler)
-                   (cons (car handler) (mapcar #'romacs-compile--inline (cdr handler))))
-                 (nthcdr 3 form))))
+       ,@(mapcar #'romacs-compile--inline-tail (nthcdr 3 form))))
    ((not (proper-list-p form)) form)
    ((romacs-compile--mapping-p form) (romacs-compile--mapping form))
-   (t
-    (let ((head (car form))
-          (args (mapcar #'romacs-compile--inline (cdr form))))
-      (if (and (symbolp head) (not (special-form-p head)) (not (macrop head))
-               (romacs-compile--eligible-p head))
-          (let ((fn (romacs-compile--definition head)))
-            (if fn
-                (or (romacs-compile--open-code head args)
-                    `(funcall ',fn ,@args))
-              (unless (or (memq head romacs-compile--not-inlined)
-                          (eq (cdr (assq head romacs-compile--functions)) t))
-                (push head romacs-compile--not-inlined))
-              (cons head args)))
-        (romacs-compile--fold
-         (cons (if (consp head) (romacs-compile--inline head) head) args)))))))
+   (t (romacs-compile--inline-call (car form) (mapcar #'romacs-compile--inline (cdr form))))))
+
+(defun romacs-compile--inline-tail (form)
+  "Inline the expressions after the name or condition in FORM."
+  (cons (car form) (mapcar #'romacs-compile--inline (cdr form))))
+
+(defun romacs-compile--inline-call (head args)
+  "Expand the call of HEAD with already walked ARGS.
+Open-code a local `defsubst' as a `let' when possible.  Otherwise call
+its frozen definition, recording any missing definition for the report."
+  (if (and (symbolp head) (not (special-form-p head)) (not (macrop head))
+           (romacs-compile--eligible-p head))
+      (if-let* ((fn (romacs-compile--definition head)))
+          (or (romacs-compile--open-code head args) `(funcall ',fn ,@args))
+        (unless (or (memq head romacs-compile--not-inlined)
+                    (eq (cdr (assq head romacs-compile--functions)) t))
+          (push head romacs-compile--not-inlined))
+        (cons head args))
+    (romacs-compile--fold
+     (cons (if (consp head) (romacs-compile--inline head) head) args))))
 
 (defun romacs-compile--fold (form)
   "FORM, a call whose arguments are walked, evaluated now if it may be.

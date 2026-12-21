@@ -27,6 +27,7 @@
 (declare-function documents-open-link "documents" (path &optional argument))
 (declare-function gnosis-nodes-select "gnosis-nodes" (value table &optional restrictions flatten))
 (declare-function gnosis-nodes-goto-id "gnosis-nodes" (&optional id))
+(declare-function gnosis-library-cite-open "gnosis-library-cite" (path &optional argument validate))
 (declare-function gnosis-lecture-open "gnosis-lecture" (path &optional argument validate))
 (declare-function gnosis-model-explore-open "gnosis-model-explore" (resource &key view labels highlight))
 (declare-function org-id-open "org-id" (link arg))
@@ -178,20 +179,27 @@ rendered while still resolving reference definitions from all of TEXT."
 (defun romacs-markdown--source-link-cells (source links)
   "Group table LINKS ((BEG END LABEL DEST) ...) by (ROW . COL) in SOURCE."
   (let ((lines (split-string source "\n"))
-        (line-spans nil)
-        (pos 0) (lnum 0)
+        (line-spans nil) (pos 0) (lnum 0)
         (by-cell (make-hash-table :test #'equal)))
     (dolist (line lines)
       (push (list pos (+ pos (length line)) lnum line) line-spans)
       (setq pos (+ pos (length line) 1) lnum (1+ lnum)))
     (setq line-spans (nreverse line-spans))
-    (dolist (link links)
-      (let ((lbeg (nth 0 link)))
-        (when-let* ((span (seq-find (pcase-lambda (`(,s ,e . ,_)) (and (<= s lbeg) (<= lbeg e))) line-spans))
-                    (row (cond ((= (nth 2 span) 0) 0)
-                               ((>= (nth 2 span) 2) (1- (nth 2 span))))))
-          (let ((key (cons row (romacs-markdown--pipe-line-col (nth 3 span) (- lbeg (nth 0 span))))))
-            (puthash key (nconc (gethash key by-cell) (list link)) by-cell)))))
+    (let ((spans line-spans) (prev-lbeg nil))
+      (dolist (link links)
+        (let ((lbeg (nth 0 link)))
+          (when (and prev-lbeg (< lbeg prev-lbeg))
+            (setq spans line-spans))
+          (setq prev-lbeg lbeg)
+          (while (and spans (> lbeg (nth 1 (car spans))))
+            (setq spans (cdr spans)))
+          (when-let* ((span (car spans))
+                      ((<= (nth 0 span) lbeg))
+                      (row (cond ((= (nth 2 span) 0) 0)
+                                 ((>= (nth 2 span) 2) (1- (nth 2 span))))))
+            (let ((key (cons row (romacs-markdown--pipe-line-col (nth 3 span) (- lbeg (nth 0 span))))))
+              (push link (gethash key by-cell)))))))
+    (maphash (lambda (k v) (puthash k (nreverse v) by-cell)) by-cell)
     by-cell))
 
 (defun romacs-markdown--grid-rule-cols (grid beg end)
@@ -242,10 +250,10 @@ Handles multi-panel grids separated by blank lines."
          ((and (= (aref grid at) ?|) (> seps 0) cols)
           (let ((row (1- seps)) (col col-offset))
             (dolist (slice (romacs-markdown--grid-row-slices grid at nl cols))
-              (let ((key (cons row col)))
-                (puthash key (nconc (gethash key cells) (list slice)) cells))
+              (push slice (gethash (cons row col) cells))
               (setq col (1+ col))))))
         (setq at (1+ nl))))
+    (maphash (lambda (k v) (puthash k (nreverse v) cells)) cells)
     cells))
 
 (defun romacs-markdown--cell-link-positions (mask slices)
@@ -381,6 +389,11 @@ Select another window first when OTHER-WINDOW is non-nil."
        (require 'org-id)
        (org-id-open id nil)))))
 
+(defun romacs-markdown--open-gnosis-cite-link (rest other-window)
+  "Open citation REST in the selected window or another if OTHER-WINDOW."
+  (require 'gnosis-library-cite)
+  (romacs-markdown--in-target-window other-window (lambda () (gnosis-library-cite-open rest))))
+
 (defun romacs-markdown--open-gnosis-lecture-link (rest other-window)
   "Open `gnosis-lecture:' link payload REST, in another window when OTHER-WINDOW."
   (require 'gnosis-lecture)
@@ -403,6 +416,7 @@ Select another window first when OTHER-WINDOW is non-nil."
        (gnosis-model-explore-open resource :highlight (and target (list target)))))))
 
 (romacs-markdown-register-link-handler "id" #'romacs-markdown--open-id-link)
+(romacs-markdown-register-link-handler "gnosis-cite" #'romacs-markdown--open-gnosis-cite-link)
 (romacs-markdown-register-link-handler "gnosis-lecture" #'romacs-markdown--open-gnosis-lecture-link)
 (romacs-markdown-register-link-handler "gnosis-model" #'romacs-markdown--open-gnosis-model-link)
 
@@ -468,7 +482,7 @@ Runs `romacs-markdown-follow-link-functions' first.  Opens `file://'
 URLs and local paths (resolved against BASE-DIR or `default-directory')
 in Emacs, jumping to `#page=N' via `documents-open-link' or `#L<N>' /
 `:LINE[:COL]' anchors; dispatches registered URI schemes through
-`romacs-markdown-link-handlers' (`id:', `gnosis-lecture:',
+`romacs-markdown-link-handlers' (`id:', `gnosis-cite:', `gnosis-lecture:',
 `gnosis-model:'); opens other URI schemes with `browse-url'.  Uses
 another window when OTHER-WINDOW is non-nil."
   (when (string-empty-p dest)

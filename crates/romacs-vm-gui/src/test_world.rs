@@ -18,7 +18,18 @@
 use crate::loadup::Loadup;
 use crate::startup::{self, Launch};
 use romacs_vm::Vm;
+#[cfg(unix)]
 use romacs_vm::world::store::World;
+
+/// Windows keeps no world: each boot runs from source.
+#[cfg(windows)]
+struct World;
+#[cfg(windows)]
+impl World {
+    fn for_test(_: std::path::PathBuf, _: &[String], _: impl FnOnce() -> Result<(Vm, Loadup), String>) -> Option<(Vm, Loadup)> {
+        None
+    }
+}
 
 /// What a test's boot depends on: the launch, the frame of WIDTH by HEIGHT
 /// with cells of LINE by COLUMN, the collection floor and whether the echo

@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| W32-PIPE-FAMILY | `make-network-process` `:family pipe` on Windows | No such family: GNU signals "Unknown address family" | On Windows `:family pipe` makes a server or a client of a named pipe found through the file `:service` names: the server draws the pipe's name at random and writes it there once it listens, the client reads it, and goes on only with a pipe its own user owns, of its own integrity level or above. `(featurep 'make-network-process '(:family pipe))` says whether there is one; elsewhere it is GNU's error. Such a connection has no half-close, so `process-send-eof` on it is an error | A local socket's path has at most 107 bytes, which a long or a non-ASCII user folder passes; a file that names a pipe has no such limit. The agents' supervisors and relays meet the editor so (`lisp/agents/romacs-mcp-endpoint.el`). **Package-observable:** the family and its subfeature alone; `:family local` is a socket as before, with its file and its limit | <!-- symbols: make-network-process, process-send-eof -->

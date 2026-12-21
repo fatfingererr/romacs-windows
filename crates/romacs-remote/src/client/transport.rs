@@ -1,12 +1,15 @@
 //! Transports for `romacs-remote`: SSH single-shot bootstrapper (native daemon
 //! with automatic Python 3 fallback), direct Tailscale `WireGuard` TCP,
 //! Docker/Podman exec, multi-hop SSH (`-J`), and in-process loopback mock.
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+#[cfg(unix)]
 use std::thread;
 use std::time::Duration;
 
@@ -20,6 +23,19 @@ use super::tailscale::{
     CachedEndpoint, EndpointState, load_endpoint_state, mark_endpoint_unreachable,
     resolve_tailscale_ip, save_cached_endpoint,
 };
+
+/// Start CMD's program without a console window of its own, which Windows
+/// would show for a child of a program that has none.
+#[cfg(windows)]
+pub(super) fn no_window(cmd: &mut Command) -> &mut Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(cmd, CREATE_NO_WINDOW)
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod windows_tests;
 
 /// Which remote server a connection reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +126,11 @@ pub fn connect_serving(
     let key = remote.connection_key();
     let script = bootstrap_script(serve);
     match target.method {
+        #[cfg(windows)]
+        Method::Mock => Err(RpcError::new(ErrorCode::Unsupported, "Windows has no remote agent of its own")),
+        #[cfg(unix)]
         Method::Mock if serve == Serve::Daemon => connect_local_daemon(key, cache_ttl, event_sink),
+        #[cfg(unix)]
         Method::Mock => connect_mock(key, cache_ttl, event_sink),
         Method::Docker => connect_container(key, "docker", &target.host, &script, cache_ttl, event_sink),
         Method::Podman => connect_container(key, "podman", &target.host, &script, cache_ttl, event_sink),
@@ -120,6 +140,7 @@ pub fn connect_serving(
 }
 
 /// This machine's own daemon over its Unix socket, started if absent.
+#[cfg(unix)]
 fn connect_local_daemon(
     key: String,
     cache_ttl: Duration,
@@ -133,15 +154,14 @@ fn connect_local_daemon(
 }
 
 /// In-process loopback transport over real OS pipes for offline unit/ERT tests.
+#[cfg(unix)]
 fn connect_mock(
     key: String,
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
-    let (c2s_r, c2s_w) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-        .map_err(|e| RpcError::from_io(&io::Error::from(e)))?;
-    let (s2c_r, s2c_w) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-        .map_err(|e| RpcError::from_io(&io::Error::from(e)))?;
+    let (c2s_r, c2s_w) = crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))?;
+    let (s2c_r, s2c_w) = crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))?;
     let _ = thread::Builder::new().name("romacs-remote-mock".into()).spawn(move || {
         let _ = crate::server::serve_stream(File::from(c2s_r), File::from(s2c_w), 1);
     });
@@ -165,6 +185,8 @@ fn connect_container(
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
     let mut cmd = Command::new(runtime);
+    #[cfg(windows)]
+    no_window(&mut cmd);
     cmd.args(["exec", "-i", container, "sh", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -310,7 +332,7 @@ fn connect_stdio_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| RpcError::from_io(&e))?;
+        .map_err(|e| spawn_failure(&transport_kind, &e))?;
     let Some(mut stdin) = child.stdin.take() else {
         return Err(RpcError::new(ErrorCode::Io, "missing child stdin"));
     };
@@ -329,6 +351,15 @@ fn connect_stdio_child(
         }
         Err(err) => Err(bootstrap_failure(child, stderr, &err)),
     }
+}
+
+/// ERROR of starting KIND's program. Windows has ssh of its own, as a feature
+/// a system can be without: then the message says where to turn it on.
+fn spawn_failure(kind: &str, error: &io::Error) -> RpcError {
+    if cfg!(windows) && kind.ends_with("ssh") && error.kind() == io::ErrorKind::NotFound {
+        return RpcError::new(ErrorCode::NotFound, "Windows's ssh is not there: add OpenSSH Client in Settings, System, Optional features");
+    }
+    RpcError::from_io(error)
 }
 
 fn send_python_bootstrap(stdin: &mut impl Write) -> Result<(), RpcError> {
@@ -378,6 +409,10 @@ fn sniff_bootstrap(reader: &mut impl Read) -> Result<BootstrapProbe, String> {
 
 fn build_ssh_command(hops: &[Hop], remote_cmd: &str) -> Command {
     let mut cmd = Command::new("ssh");
+    // Microsoft's ssh shares no connection. It takes an option's first
+    // value, so these hold over the ones below and the user's own.
+    #[cfg(windows)]
+    no_window(&mut cmd).args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
     cmd.args([
         "-T",
         "-x",
@@ -396,6 +431,7 @@ fn build_ssh_command(hops: &[Hop], remote_cmd: &str) -> Command {
         "-o",
         "ControlPersist=600",
     ]);
+    #[cfg(unix)]
     cmd.args(["-o", &control_path_arg()]);
     if hops.len() > 1 {
         let jumps: Vec<String> = hops[..hops.len() - 1].iter().map(format_ssh_dest).collect();
@@ -418,6 +454,7 @@ fn format_ssh_dest(hop: &Hop) -> String {
     }
 }
 
+#[cfg(unix)]
 fn control_path_arg() -> String {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
@@ -434,21 +471,20 @@ fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 {
         return None;
     }
-    let bytes = hex.as_bytes();
     let mut out = [0u8; 32];
-    for i in 0..32 {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
-        out[i] = (hi << 4) | lo;
+    for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        let hi = char::from(pair[0]).to_digit(16)?;
+        let lo = char::from(pair[1]).to_digit(16)?;
+        *byte = u8::try_from((hi << 4) | lo).ok()?;
     }
     Some(out)
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
+#[test]
+fn endpoint_token_requires_exactly_64_hex_digits() {
+    let prefix = "aB".repeat(31);
+    assert_eq!(hex_decode_32(&format!("{prefix}Ab")), Some([0xab; 32]));
+    for suffix in ["f", "fff", "+1", "f+", "é"] {
+        assert_eq!(hex_decode_32(&format!("{prefix}{suffix}")), None);
     }
 }

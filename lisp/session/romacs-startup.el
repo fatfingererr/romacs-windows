@@ -1,14 +1,12 @@
-;;; romacs-startup.el --- VM2 launchable Rum workspace -*- lexical-binding: t -*-
+;;; romacs-startup.el --- Bare GUI workspace -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
 
-;; Host helpers keep VM2's own `window-child': GNU's window.el (loaded by
-;; loadup.el) replaces it with Lisp over C primitives VM2 lacks
-;; (`window-top-child'), and the GUI's selection and window commands must
-;; not depend on how far window.el got.
+;; Keep the native `window-child' for the host's window commands.
+;; Loading window.el replaces the public definition.
 
 ;;; Code:
 
@@ -43,7 +41,9 @@ minibuffer's buffer behind its back is erased by the next idle pass."
 (defun romacs-gui-confirm (action)
   "Ask to confirm ACTION (`save', `quit' or `kill') with `y'/`n' in the
 current buffer's local map, dismissing first a menu taking keys, whose
-map over every key would take the answer."
+map over every key would take the answer.  The question shows whole
+until the echo area clears (`romacs-layer-hold'): a toast would hide it
+after seconds while the answer is still awaited."
   (when (fboundp 'romacs-popup-dismiss) (romacs-popup-dismiss))
   (when romacs-gui-pending (romacs-gui-answer-no))
   (setq romacs-gui-pending (list action (current-buffer) (if (fboundp 'current-local-map) (current-local-map) nil)))
@@ -53,14 +53,23 @@ map over every key would take the answer."
     (define-key map [7] 'romacs-gui-answer-no)
     (use-local-map map))
   (romacs-gui-echo
-   (substitute-command-keys
-    (concat
-     (if (eq action 'save)
-         "File changed on disk; overwrite it?"
-       (if (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p))
-           "Running terminals exist; close processes and discard changes?"
-         "Modified file buffers exist; discard unsaved changes?"))
-     " (\\`y'/\\`n'; \\`C-g' cancels)"))))
+   (propertize (substitute-command-keys (concat (romacs-gui-question action) " (\\`y'/\\`n'; \\`C-g' cancels)"))
+               'romacs-layer-hold t)))
+(defun romacs-gui-question (action)
+  "The question confirming ACTION: overwriting a file changed on disk for
+`save'; else what is lost: running terminals, or modified file buffers.
+For `quit' it first names agent sessions at work that end with the editor
+(`romacs-agent-children-working'), alone when nothing else is lost."
+  (let ((agents (and (eq action 'quit) (fboundp 'romacs-agent-children-working)
+                     (romacs-agent-children-working)))
+        (terminals (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p))))
+    (cond ((eq action 'save) "File changed on disk; overwrite it?")
+          ((and agents (not terminals) (not (romacs-gui-modified-files-p)))
+           "Agent sessions at work end with Romacs here; quit anyway?")
+          (t (concat (and agents "Agent sessions at work end with Romacs here. ")
+                     (if terminals
+                         "Running terminals exist; close processes and discard changes?"
+                       "Modified file buffers exist; discard unsaved changes?"))))))
 (defun romacs-gui-answer-no ()
   (interactive)
   (when romacs-gui-pending
@@ -114,16 +123,23 @@ this end runs no `kill-emacs-hook'."
   (setq romacs-gui-quit-requested t))
 (defun romacs-gui-quit ()
   "Quit, asking first while a file buffer is modified (any visit, as
-`save-buffers-kill-emacs' asks) or a terminal runs."
+`save-buffers-kill-emacs' asks), a terminal runs, or an agent session at
+work would end with the editor (`romacs-agent-children-working')."
   (interactive)
+  (if (or (romacs-gui-modified-files-p)
+          (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p))
+          (and (fboundp 'romacs-agent-children-working) (romacs-agent-children-working)))
+      (romacs-gui-confirm 'quit)
+    (romacs-gui-quit-confirmed)))
+(defun romacs-gui-modified-files-p ()
+  "Non-nil while a buffer visiting a file is modified (any visit, as
+`save-buffers-kill-emacs' asks)."
   (let ((buffers (buffer-list)) (dirty nil))
-    (while buffers
+    (while (and buffers (not dirty))
       (with-current-buffer (car buffers)
         (when (and buffer-file-name (romacs-gui-dirty-p)) (setq dirty t)))
       (setq buffers (cdr buffers)))
-    (if (or dirty (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p)))
-        (romacs-gui-confirm 'quit)
-      (romacs-gui-quit-confirmed))))
+    dirty))
 (defun romacs-gui-kill-buffer ()
   (interactive)
   (if (or (and buffer-file-name (romacs-gui-dirty-p)) (romacs-gui-running-terminal-p))
@@ -194,8 +210,6 @@ this end runs no `kill-emacs-hook'."
             (setq delta 0 children (cdr children))))))))
 (defun romacs-gui-delete (w)
   (let ((parent (window-parent w)))
-    ;; `signal', not `error': after loadup `error' is GNU's subr.el, which
-    ;; needs the C `format-message' VM2 lacks.
     (unless parent (signal 'error (list "Cannot delete the only window")))
     (let* ((child (romacs-gui--window-child parent))
            (horizontal (< (window-pixel-width child) (window-pixel-width parent)))

@@ -223,7 +223,7 @@ for raw in sys.stdin:
                                                   "--" "python3" "-u" script)))
           (should (romacs-agent-c1-tests--wait
                    (lambda () (and (file-exists-p sock) (file-exists-p (expand-file-name "host.json" dir))))))
-          (setq cli (make-network-process :name "c1-cli" :family 'local :service sock :noquery t :filter #'ignore))
+          (setq cli (make-network-process :name "c1-cli" :family (romacs-mcp-endpoint-family sock) :service sock :noquery t :filter #'ignore))
           (process-send-string cli "{\"attach\":{\"from\":0}}\n")
           (should (romacs-agent-c1-tests--wait
                    (lambda () (let ((s (romacs-agent--dir-status dir)))

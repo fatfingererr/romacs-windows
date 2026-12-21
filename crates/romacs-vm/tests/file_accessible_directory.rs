@@ -1,12 +1,16 @@
 use romacs_vm::Vm;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+include!("support/eval.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| e.to_string())
+    eval_display(vm, source).unwrap_or_else(|error| error)
 }
 
+#[cfg(unix)]
 struct Fixture(std::path::PathBuf);
 
+#[cfg(unix)]
 impl Drop for Fixture {
     fn drop(&mut self) {
         for name in ["searchable", "unsearchable", "blocked"] {
@@ -16,6 +20,7 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(unix)] // search permission by mode bits
 #[test]
 fn file_accessible_directory_requires_directory_and_search_permission() {
     let root = std::env::temp_dir().join(format!("romacs-accessible-{}", std::process::id()));

@@ -53,16 +53,21 @@ Python interpreter) is never loaded in process.
   (`romacs-service-socket-dir`, created mode `0700` by
   `romacs-service-ensure-socket-dir`):
   `$XDG_RUNTIME_DIR/romacs/services/NAME.sock`, the socket owned by the
-  user. No TCP listener.
+  user. No TCP listener. On Windows, where a socket's whole path must fit
+  107 bytes, the agent host and its relay meet the editor at a named pipe
+  instead, found through a file in the same private directories
+  (`crates/romacs-record/src/pipe.rs`); the lines are the same.
 - **Stdio** is allowed for one-shot tools (convert this file, answer this
   query, exit): a request on stdin, a reply on stdout, the exit status as
   the outcome. Pandoc used as a converter is this case.
 - **Framing, one rule:**
   - `romacs-record` records (`crates/romacs-record`) whenever descriptors
     or bulk payloads cross: pixels as DMA-BUF planes, large data as a sealed
-    memfd region named by offset and length. Its `hello` is the handshake;
-    its classes carry version ranges, and a class whose range does not
-    overlap is refused by name while the others keep working.
+    memfd region (on macOS an unlinked POSIX shared memory object, whose
+    size the kernel fixes once) named by offset and length. Its `hello` is
+    the handshake; its classes carry version ranges, and a class whose
+    range does not overlap is refused by name while the others keep
+    working.
   - NDJSON (one JSON object per line) otherwise, as the agent host speaks.
     A new service's first line is a `hello` object: protocol name, version
     range, the capabilities the side offers and its longest line. (The

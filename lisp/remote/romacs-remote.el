@@ -114,10 +114,18 @@
         ('localname (nth 4 parts))
         (_ (nth 5 parts))))))
 
+(defun romacs-remote--here-p (name)
+  "Return non-nil when NAME is this Windows machine's, by its drive.
+Beside a remote directory \"/etc\" is the other machine's, and so is
+\"//server/share\", which Unix reads as \"/server/share\"; but no Unix has a
+drive: \"c:/Users\" is here, wherever it is named."
+  (and (eq system-type 'windows-nt) (string-match-p "\\`[a-zA-Z]:[/\\]" name)))
+
 (defun romacs-remote--expand-file-name (name &optional default-dir)
   "Handle `expand-file-name' for remote NAME and DEFAULT-DIR."
   (let ((dir (or default-dir default-directory)))
-    (if (or (romacs-remote-file-p name) (romacs-remote-file-p dir))
+    (if (and (not (romacs-remote--here-p name))
+             (or (romacs-remote-file-p name) (romacs-remote-file-p dir)))
         (romacs--remote-expand-file-name name dir)
       (let ((inhibit-file-name-handlers (cons #'romacs-remote-file-name-handler inhibit-file-name-handlers))
             (inhibit-file-name-operation 'expand-file-name))
@@ -201,10 +209,23 @@
   "Handle `file-attributes' for remote FILENAME in ID-FORMAT."
   (romacs--remote-stat (expand-file-name filename) nil id-format))
 
+(defun romacs-remote--mode-bits (string)
+  "Return the mode bits of STRING, as `file-attributes' writes them.
+`file-modes-symbolic-to-number' reads another notation, such as
+\"u=rw\", and makes nothing of \"-rw-r--r--\"."
+  (let ((bits 0)
+        (special '((3 ?s ?S #o4000) (6 ?s ?S #o2000) (9 ?t ?T #o1000))))
+    (dotimes (i 9)
+      (setq bits (logior (ash bits 1) (if (memq (aref string (1+ i)) '(?- ?S ?T)) 0 1))))
+    (pcase-dolist (`(,at ,with ,without ,bit) special)
+      (when (memq (aref string at) (list with without))
+        (setq bits (logior bits bit))))
+    bits))
+
 (defun romacs-remote--file-modes (filename &optional flag)
   "Handle `file-modes' for remote FILENAME with optional FLAG."
   (when-let* ((attr (romacs--remote-stat (expand-file-name filename) (not (eq flag 'nofollow)))))
-    (file-modes-symbolic-to-number (nth 8 attr))))
+    (romacs-remote--mode-bits (nth 8 attr))))
 
 (defun romacs-remote--file-newer-than-file-p (file1 file2)
   "Handle `file-newer-than-file-p' for FILE1 and FILE2."
@@ -230,7 +251,7 @@
   "Handle `file-in-directory-p' for FILE and DIR."
   (let ((f (file-truename (expand-file-name file)))
         (d (file-name-as-directory (file-truename (expand-file-name dir)))))
-    (string-prefix-p d f)))
+    (string-prefix-p d (file-name-as-directory f))))
 
 (defun romacs-remote--directory-files (directory &optional full match nosort count)
   "Handle `directory-files' for remote DIRECTORY."
@@ -300,14 +321,19 @@
       (signal 'file-error (list string "Permission denied" expanded))))
   nil)
 
+(defun romacs-remote--visited-attributes (file)
+  "Read fresh target attributes for FILE even when its link is cached."
+  (romacs--remote-invalidate file)
+  (romacs--remote-stat file t))
+
 (defun romacs-remote--verify-visited-file-modtime (&optional buf)
   "Handle `verify-visited-file-modtime' for remote buffer BUF."
   (with-current-buffer (or buf (current-buffer))
     (let ((mtime (visited-file-modtime))
           (file (buffer-file-name)))
       (cond ((or (null file) (equal mtime 0)) t)
-            ((equal mtime -1) (not (file-exists-p file)))
-            (t (when-let* ((attr (romacs--remote-stat file nil)))
+            ((equal mtime -1) (not (romacs-remote--visited-attributes file)))
+            (t (when-let* ((attr (romacs-remote--visited-attributes file)))
                  (time-equal-p mtime (file-attribute-modification-time attr))))))))
 
 (defun romacs-remote--set-visited-file-modtime (&optional time-list)
@@ -317,7 +343,7 @@
     (if time-list
         (set-visited-file-modtime time-list)
       (when-let* ((file (buffer-file-name))
-                  (attr (romacs--remote-stat file nil)))
+                  (attr (romacs-remote--visited-attributes file)))
         (set-visited-file-modtime (file-attribute-modification-time attr))))))
 
 (defun romacs-remote--make-nearby-temp-file (prefix &optional dir-flag suffix)
@@ -402,10 +428,22 @@
     (write-region . romacs-remote--write-region))
   "Dispatch alist from Emacs file-name operations to `romacs-remote' handlers.")
 
+(defconst romacs-remote--name-queries
+  '(directory-file-name file-accessible-directory-p file-attributes file-directory-p file-executable-p
+    file-exists-p file-modes file-name-as-directory file-name-directory file-name-nondirectory
+    file-readable-p file-regular-p file-symlink-p file-truename file-writable-p)
+  "Operations that only ask about the name which is their first argument.")
+
+(defun romacs-remote--refused-p (operation name)
+  "Return non-nil when OPERATION asks about NAME, which looks remote and is not.
+Such a name, as \"/ssh:-v:/f\", has no host, and is an ordinary one.  Other
+operations have other first arguments: `write-region' a file's text."
+  (and (memq operation romacs-remote--name-queries) (not (romacs-remote-parse name))))
+
 ;;;###autoload
 (defun romacs-remote-file-name-handler (operation &rest args)
   "Dispatch Emacs file-name OPERATION on ARGS to the native remote client."
-  (if (not romacs-remote-mode)
+  (if (or (not romacs-remote-mode) (romacs-remote--refused-p operation (car args)))
       (let ((inhibit-file-name-handlers (cons #'romacs-remote-file-name-handler inhibit-file-name-handlers))
             (inhibit-file-name-operation operation))
         (apply operation args))

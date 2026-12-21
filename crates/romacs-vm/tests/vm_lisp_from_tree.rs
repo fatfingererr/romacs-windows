@@ -3,8 +3,15 @@
 //! halves alongside them. No copy is compiled into the executable.
 #[path = "support/own_test.rs"]
 mod own_test;
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
 
 use romacs_vm::Vm;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
 use std::path::{Path, PathBuf};
 
 /// This checkout's lisp/vm/.
@@ -18,10 +25,10 @@ fn tree(name: &str, files: &[(&str, String)]) -> PathBuf {
     let root = std::env::temp_dir().join(format!("romacs-vm-lisp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lisp/vm")).unwrap();
-    std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc"), root.join("etc")).unwrap();
+    symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc"), root.join("etc")).unwrap();
     for entry in std::fs::read_dir(checkout_vm_lisp()).unwrap() {
         let path = entry.unwrap().path();
-        std::os::unix::fs::symlink(&path, root.join("lisp/vm").join(path.file_name().unwrap())).unwrap();
+        symlink(&path, root.join("lisp/vm").join(path.file_name().unwrap())).unwrap();
     }
     for (file, text) in files {
         let path = root.join("lisp").join(file);

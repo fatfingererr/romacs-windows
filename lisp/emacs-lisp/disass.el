@@ -172,6 +172,11 @@ redefine OBJECT if it is a symbol."
 	    (insert "\n"))))
     (cond ((byte-code-function-p obj)
 	   (disassemble-1 obj indent))
+          ;; Compiled Romacs closures have no byte code to disassemble
+          ;; (ledger/divergences VM2-BYTECODE1).
+          ((compiled-function-p obj)
+           (indent-to indent)
+           (insert "  compiled Lisp: no byte code to show\n"))
 	  (t
 	   (insert "Uncompiled body:  ")
 	   (let ((print-escape-newlines t))

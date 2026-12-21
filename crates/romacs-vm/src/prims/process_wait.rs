@@ -1,11 +1,10 @@
-//! GNU process.c wait_reading_process_output and Faccept_process_output,
-//! with no redisplay and no WAIT_FOR_CELL. A round's checks, its timer
+//! GNU process.c `wait_reading_process_output` and `Faccept_process_output`,
+//! with no redisplay and no `WAIT_FOR_CELL`. A round's checks, its timer
 //! deadline and a zero select run here with no Lisp; a ripe timer, a
 //! status change, the output read (with its filter) and a connection's end
 //! are Lisp calls, and a select that can block parks (`Step::Park`).
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value, checked_fixnum};
 use crate::prim::leaf::Select;
-use crate::subprocess::Slot;
 use crate::Known;
 
 type Faulty<T> = std::result::Result<T, Fault>;
@@ -45,7 +44,7 @@ const AFTER_OUTPUT_MICROS: i64 = 10_000;
 enum Limit { Timeout, Minimum, Forever, Idle }
 
 /// A wait's state between its rounds and across its Lisp calls; times in
-/// microseconds of the wall clock, as `float-time' reads it.
+/// microseconds of the wall clock, as `float-time` reads it.
 #[derive(Clone, Copy)]
 struct Wait {
     limit: Limit,
@@ -55,13 +54,13 @@ struct Wait {
     got_output_end: Option<i64>,
     timer_delay: Option<i64>,
     timers_run: Value,
-    wait_proc: Value,
+    target: Value,
     just: i64,
     read_kbd: bool,
     send_proc: Value,
     timeout: i64,
     ready: Value,
-    /// Answer as `accept-process-output': t or nil, not the count.
+    /// Answer as `accept-process-output`: t or nil, not the count.
     boolean: bool,
 }
 
@@ -75,16 +74,8 @@ fn now_micros() -> i64 {
     }
 }
 
-fn fixnum(n: i64) -> Faulty<Value> {
-    Value::integer(n).map_err(Fault::Error)
-}
-
 fn optional(n: Option<i64>) -> Faulty<Value> {
-    n.map_or(Ok(Value::NIL), fixnum)
-}
-
-fn flag(b: bool) -> Value {
-    if b { Value::TRUE } else { Value::NIL }
+    n.map_or(Ok(Value::NIL), checked_fixnum)
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "seconds of a wait, as microseconds")]
@@ -100,15 +91,15 @@ impl Wait {
         Ok(Wait {
             limit, end: (limit == Limit::Timeout).then(|| now_micros().saturating_add(micros_of(seconds))),
             got: -1, prev_nbytes, got_output_end: None, timer_delay: None, timers_run: cx.wait_value(Known::RomacsTimersRun)?,
-            wait_proc, just, read_kbd: false, send_proc: Value::NIL, timeout: 0, ready: Value::NIL, boolean: false,
+            target: wait_proc, just, read_kbd: false, send_proc: Value::NIL, timeout: 0, ready: Value::NIL, boolean: false,
         })
     }
     fn save(&self, cx: &mut Leaf<'_>) -> Faulty<Vec<Value>> {
         let limit = match self.limit { Limit::Timeout => 0, Limit::Minimum => 1, Limit::Forever => 2, Limit::Idle => 3 };
         Ok(cx.step_vec(&[
-            fixnum(limit)?, optional(self.end)?, fixnum(self.got)?, fixnum(self.prev_nbytes)?, optional(self.got_output_end)?,
-            optional(self.timer_delay)?, self.timers_run, self.wait_proc, fixnum(self.just)?, flag(self.read_kbd),
-            self.send_proc, fixnum(self.timeout)?, self.ready, flag(self.boolean),
+            checked_fixnum(limit)?, optional(self.end)?, checked_fixnum(self.got)?, checked_fixnum(self.prev_nbytes)?, optional(self.got_output_end)?,
+            optional(self.timer_delay)?, self.timers_run, self.target, checked_fixnum(self.just)?, Value::from_bool(self.read_kbd),
+            self.send_proc, checked_fixnum(self.timeout)?, self.ready, Value::from_bool(self.boolean),
         ]))
     }
     fn load(saved: &[Value]) -> Wait {
@@ -117,7 +108,7 @@ impl Wait {
         let limit = match int(saved[0]) { 0 => Limit::Timeout, 1 => Limit::Minimum, 2 => Limit::Forever, _ => Limit::Idle };
         Wait {
             limit, end: opt(saved[1]), got: int(saved[2]), prev_nbytes: int(saved[3]), got_output_end: opt(saved[4]),
-            timer_delay: opt(saved[5]), timers_run: saved[6], wait_proc: saved[7], just: int(saved[8]),
+            timer_delay: opt(saved[5]), timers_run: saved[6], target: saved[7], just: int(saved[8]),
             read_kbd: saved[9] != Value::NIL, send_proc: saved[10], timeout: int(saved[11]), ready: saved[12],
             boolean: saved[13] != Value::NIL,
         }
@@ -125,7 +116,7 @@ impl Wait {
 }
 
 defsubr! { name = "romacs--wait-reading-process-output", gnu = "process.c:5358", effect = Global,
-fn wait_reading_process_output(cx, limit: Value, wait_proc: Value, just_wait_proc: Value; optional read_kbd: Value, send_proc: Value) -> Step {
+fn wait_reading_process_output(cx, limit: Value, wait_proc: Value, just_wait_proc: Value; optional read_kbd: Value, send_proc: Value) -> Next {
     // LIMIT is a positive number of seconds, `minimum' or `forever', or
     // `idle': one round, which reads what is ready once and returns.
     // JUST-WAIT-PROC is 0, 1 (read only WAIT-PROC) or -1 (and run no
@@ -151,7 +142,7 @@ fn wait_limit(cx: &Leaf<'_>, limit: Value) -> Faulty<(Limit, f64)> {
 }
 
 defsubr! { name = "accept-process-output", gnu = "process.c:4853", effect = Global,
-fn accept_process_output(cx; optional process: Value, seconds: Value, millisec: Value, just_this_one: Value) -> Step {
+fn accept_process_output(cx; optional process: Value, seconds: Value, millisec: Value, just_this_one: Value) -> Next {
     if process != Value::NIL && !cx.processp(process) { return Err(Fault::Wrong("processp", process)); }
     let just_this_one = if process == Value::NIL { Value::NIL } else { just_this_one };
     let seconds = accept_seconds(cx, seconds, millisec)?;
@@ -187,22 +178,21 @@ defsubr! { name = "romacs--drain-process", gnu = "process.c:5581", effect = Glob
 fn drain_process(cx, proc: Value, got_some_output: Value) -> Step {
     // Read what the process PROC, no longer running, has left, until a
     // read finds nothing; answer GOT-SOME-OUTPUT raised to the largest read.
-    if !cx.process_infd(proc) { return Ok(Step::Done(got_some_output)); }
-    drain_read(cx, proc, got_some_output)
+    if cx.process_infd(proc) { drain_read(cx, proc, got_some_output) }
+    else { Step::Done(got_some_output) }
 }}
 
-fn drain_read(cx: &mut Leaf<'_>, proc: Value, got: Value) -> Next {
+fn drain_read(cx: &mut Leaf<'_>, proc: Value, got: Value) -> Step {
+    let then: Then = |cx, nread, saved| {
+        let (proc, got) = (saved[0], saved[1]);
+        let n = nread.integer_value().unwrap_or(-1);
+        if n < 0 { return Ok(Step::Done(got)); }
+        let got = if got.integer_value().unwrap_or(-1) < n { nread } else { got };
+        Ok(if n == 0 { Step::Done(got) } else { drain_read(cx, proc, got) })
+    };
     let args = cx.step_vec(&[proc]);
     let saved = cx.step_vec(&[proc, got]);
-    Ok(Step::Call { f: cx.wait_symbol(Known::RomacsReadProcessOutput), args, then: drained, saved })
-}
-
-fn drained(cx: &mut Leaf<'_>, nread: Value, saved: &[Value]) -> Next {
-    let (proc, got) = (saved[0], saved[1]);
-    let n = nread.integer_value().unwrap_or(-1);
-    if n < 0 { return Ok(Step::Done(got)); }
-    let got = if got.integer_value().unwrap_or(-1) < n { nread } else { got };
-    if n == 0 { Ok(Step::Done(got)) } else { drain_read(cx, proc, got) }
+    Step::Call { f: cx.wait_symbol(Known::RomacsReadProcessOutput), args, then, saved }
 }
 
 /// Rounds until one needs Lisp, or the wait ends.
@@ -232,7 +222,7 @@ fn call(cx: &mut Leaf<'_>, slot: Known, args: &[Value], then: Then, wait: &Wait)
     Ok(Flow::Step(Step::Call { f: cx.wait_symbol(slot), args, then, saved }))
 }
 
-/// A round's start: GNU's maybe_quit, the time left, the timers.
+/// A round's start: GNU's `maybe_quit`, the time left, the timers.
 fn top(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
     if !wait.read_kbd { cx.maybe_quit()?; }
     wait.timeout = match (wait.limit, wait.end) {
@@ -260,12 +250,12 @@ fn timers_checked(cx: &mut Leaf<'_>, delay: Value, saved: &[Value]) -> Next {
     resume(cx, flow)
 }
 
-/// `romacs--timer-check''s answer, in microseconds: 0, seconds, or nil.
+/// `romacs--timer-check`'s answer, in microseconds: 0, seconds, or nil.
 fn delay_micros(cx: &Leaf<'_>, delay: Value) -> Option<i64> {
     delay.integer_value().map(|s| s.saturating_mul(1_000_000)).or_else(|| cx.float_value(delay).ok().map(micros_of))
 }
 
-/// Past the timers: what read_char waits for, then the status changes.
+/// Past the timers: what `read_char` waits for, then the status changes.
 fn after_timers(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     if wait.read_kbd
         && (cx.wait_value(Known::UnreadCommandEvents)? != Value::NIL
@@ -276,7 +266,7 @@ fn after_timers(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     }
     // A status change never takes back output this wait delivered.
     if cx.process_ticks_pending() && !cx.process_input_pending()? {
-        return call(cx, Known::RomacsStatusNotify, &[Value::NIL, wait.wait_proc], notified, &wait);
+        return call(cx, Known::RomacsStatusNotify, &[Value::NIL, wait.target], notified, &wait);
     }
     before_select(cx, wait)
 }
@@ -288,19 +278,7 @@ fn notified(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
     resume(cx, flow)
 }
 
-/// PROC's status, brought up to date.
-fn status(cx: &mut Leaf<'_>, proc: Value) -> Faulty<Value> {
-    cx.update_status(proc);
-    cx.process_slot(proc, Slot::Status)
-}
-
-/// Whether PROC's :nowait connection has not completed.
-fn connecting(cx: &mut Leaf<'_>, proc: Value) -> Faulty<bool> {
-    let status = status(cx, proc)?;
-    Ok(cx.pair(status).is_some_and(|(head, _)| head == cx.wait_symbol(Known::Connect)))
-}
-
-/// Whether no filter or sentinel call is left (`romacs--process-spent-p').
+/// Whether no filter or sentinel call is left (`romacs--process-spent-p`).
 fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
     let left = cx.wait_value(Known::RomacsProcessDispatches)?;
     Ok(left != Value::NIL && left.integer_value().is_some_and(|n| n <= 0))
@@ -310,10 +288,15 @@ fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
 /// one with no call left ends; else the select, its timeout cut to the
 /// next timer.
 fn before_select(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
-    let proc = wait.wait_proc;
-    if proc != Value::NIL && status(cx, proc)? != cx.wait_symbol(Known::Run) && !connecting(cx, proc)? {
-        let got = fixnum(wait.got)?;
-        return call(cx, Known::RomacsDrainProcess, &[proc, got], drained_wait, &wait);
+    let proc = wait.target;
+    if proc != Value::NIL {
+        let status = cx.update_status(proc)?;
+        if status != cx.wait_symbol(Known::Run)
+            && cx.pair(status).is_none_or(|(head, _)| head != cx.wait_symbol(Known::Connect))
+        {
+            let got = checked_fixnum(wait.got)?;
+            return call(cx, Known::RomacsDrainProcess, &[proc, got], drained_wait, &wait);
+        }
     }
     if spent(cx)? { return Ok(Flow::Finish(wait)); }
     if wait.got > 0 && wait.timeout > AFTER_OUTPUT_MICROS { wait.timeout = AFTER_OUTPUT_MICROS; }
@@ -339,21 +322,22 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     #[expect(clippy::cast_precision_loss, reason = "a wait's seconds, as Lisp's float")]
     let seconds = wait.timeout as f64 / 1e6;
     let just_this = wait.just != 0;
-    match cx.process_select_prepare(wait.wait_proc, just_this, Some(seconds), wait.read_kbd, wait.send_proc)? {
+    // A named wait reserves its process's output and shares its wake
+    // with other parked turns waiting for that same process.
+    let held = cx.parked_process_fd(wait.target);
+    match cx.process_select_prepare(wait.target, just_this, Some(seconds), wait.read_kbd, wait.send_proc, held)? {
         Select::Answer(ready) => after_select(cx, wait, ready),
-        Select::Wait(fds, deadline) if deadline.is_some_and(|end| end <= crate::quit::past()) => {
-            let args = (wait.wait_proc, just_this, wait.read_kbd, wait.send_proc);
-            let ready = super::process::select_in_place(cx, args, super::process::select_wait(fds, deadline))?;
+        Select::Wait(_, Some(end)) if end <= crate::quit::past() => {
+            // In-place polls must leave any shared wake to the parked turns.
+            let ready = poll(cx, &wait)?;
             after_select(cx, wait, ready)
         }
         Select::Wait(fds, deadline) => {
             let mut saved = wait.save(cx)?;
-            for &(fd, events) in &fds {
-                saved.extend([fixnum(i64::from(fd))?, fixnum(i64::from(events))?]);
+            for &(source, events) in &fds {
+                saved.extend([checked_fixnum(romacs_core::turn::source_number(source))?, checked_fixnum(events)?]);
             }
-            // Its process's output is this wait's alone while it is parked.
-            let held = cx.process_read_fd(wait.wait_proc);
-            Ok(Flow::Step(Step::Park { wait: Box::new(super::process::select_wait(fds, deadline).holding(held)), then: polled, saved }))
+            Ok(Flow::Step(Step::Park { wait: Box::new(super::process::select_wait(fds, deadline).selecting(held, just_this)), then: polled, saved }))
         }
     }
 }
@@ -362,14 +346,38 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
 /// wait's saved state.
 fn polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
     let wait = Wait::load(saved);
-    let int = |v: Value| v.integer_value().unwrap_or(-1);
-    let fds: Vec<(std::os::fd::RawFd, i16)> = saved[Wait::SAVED..].chunks_exact(2)
-        .map(|pair| (i32::try_from(int(pair[0])).unwrap_or(-1), i16::try_from(int(pair[1])).unwrap_or(0)))
-        .collect();
-    let ready = crate::park::woke_events(cx, woke);
-    let ready = cx.process_select_finish(wait.wait_proc, wait.just != 0, wait.read_kbd, wait.send_proc, &fds, ready)?;
+    let fds = saved_sources(&saved[Wait::SAVED..])?;
+    let mut ready = crate::park::woke_events(cx, woke);
+    // A previous waiter may already have read the output. Treat the
+    // stale wake as an empty poll: nothing_ready sees the byte count
+    // change, and the normal quit and error checks still run.
+    if wait.target != Value::NIL && cx.process_nbytes(wait.target)? != wait.prev_nbytes
+        && let Ok(events) = &mut ready {
+        events.fill(0);
+    }
+    let ready = cx.process_select_finish(wait.target, wait.just != 0, wait.read_kbd, wait.send_proc, &fds, ready)?;
     let flow = after_select(cx, wait, ready)?;
     resume(cx, flow)
+}
+
+// Every key is a fixnum, so a parked select saves its sources exactly.
+const _: () = assert!(romacs_core::turn::SourceKey::MAX < Value::MAX_FIXNUM.cast_unsigned());
+
+/// The sources and events a parked select saved (`select`), as they were:
+/// one that names no source, events past an `i16`, or half a pair is an
+/// error, never a stand-in a poll would skip.
+fn saved_sources(saved: &[Value]) -> Faulty<Vec<(crate::subprocess::endpoint::WaitSource, i16)>> {
+    if !saved.len().is_multiple_of(2) {
+        return Err(Fault::Error(format!("A parked wait saved {} values for its sources, not pairs", saved.len())));
+    }
+    let integer = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
+    saved.chunks_exact(2).map(|pair| {
+        let (number, events) = (integer(pair[0])?, integer(pair[1])?);
+        let source = romacs_core::turn::source_from_number(number)
+            .ok_or_else(|| Fault::Error(format!("A parked wait saved {number}, which names no source")))?;
+        let events = i16::try_from(events).map_err(|_| Fault::Error(format!("A parked wait saved {events} as a source's events")))?;
+        Ok((source, events))
+    }).collect()
 }
 
 fn drained_wait(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
@@ -381,10 +389,10 @@ fn drained_wait(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
 /// The zero select, in place.
 fn poll(cx: &mut Leaf<'_>, wait: &Wait) -> Faulty<Value> {
     let just_this = wait.just != 0;
-    let args = (wait.wait_proc, just_this, wait.read_kbd, wait.send_proc);
-    match cx.process_select_prepare(wait.wait_proc, just_this, Some(0.0), wait.read_kbd, wait.send_proc)? {
+    let args = (wait.target, just_this, wait.read_kbd, wait.send_proc);
+    match cx.process_select_prepare(wait.target, just_this, Some(0.0), wait.read_kbd, wait.send_proc, None)? {
         Select::Answer(value) => Ok(value),
-        Select::Wait(fds, deadline) => super::process::select_in_place(cx, args, super::process::select_wait(fds, deadline)),
+        Select::Wait(fds, deadline) => super::process::select_in_place(cx, args, &super::process::select_wait(fds, deadline)),
     }
 }
 
@@ -395,7 +403,7 @@ fn after_select(cx: &mut Leaf<'_>, mut wait: Wait, ready: Value) -> Faulty<Flow>
     if [Known::Terminated, Known::Input, Known::Writable].into_iter().any(|slot| ready == cx.wait_symbol(slot)) { return Ok(Flow::Finish(wait)); }
     if ready == Value::NIL {
         if cx.process_ticks_pending() {
-            return call(cx, Known::RomacsStatusNotify, &[Value::NIL, wait.wait_proc], notified_idle, &wait);
+            return call(cx, Known::RomacsStatusNotify, &[Value::NIL, wait.target], notified_idle, &wait);
         }
         return nothing_ready(cx, wait);
     }
@@ -407,7 +415,7 @@ fn after_select(cx: &mut Leaf<'_>, mut wait: Wait, ready: Value) -> Faulty<Flow>
             return call(cx, slot, &args, called_back, &wait);
         }
     }
-    if status(cx, ready)? == cx.wait_symbol(Known::Listen) {
+    if cx.update_status(ready)? == cx.wait_symbol(Known::Listen) {
         return call(cx, Known::RomacsServerAcceptConnection, &[ready], called_back, &wait);
     }
     wait.ready = ready;
@@ -431,8 +439,8 @@ fn read(cx: &mut Leaf<'_>, nread: Value, saved: &[Value]) -> Next {
     let mut wait = Wait::load(saved);
     let n = nread.integer_value().unwrap_or(-1);
     let ready = std::mem::replace(&mut wait.ready, Value::NIL);
-    if (wait.wait_proc == Value::NIL || wait.wait_proc == ready) && wait.got < n { wait.got = n; }
-    if n > 0 && wait.wait_proc == ready { wait.limit = Limit::Minimum; }
+    if (wait.target == Value::NIL || wait.target == ready) && wait.got < n { wait.got = n; }
+    if n > 0 && wait.target == ready { wait.limit = Limit::Minimum; }
     resume(cx, end_round(wait))
 }
 
@@ -446,7 +454,7 @@ fn notified_idle(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
 /// The select found nothing: a short wait ends, as does one whose process
 /// sent output, or one past its end or its output's.
 fn nothing_ready(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
-    let proc = wait.wait_proc;
+    let proc = wait.target;
     if matches!(wait.limit, Limit::Minimum | Limit::Idle) || (proc != Value::NIL && cx.process_nbytes(proc)? != wait.prev_nbytes) {
         return Ok(Flow::Finish(wait));
     }
@@ -461,18 +469,42 @@ fn nothing_ready(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     Ok(end_round(wait))
 }
 
-/// The round's end: one round for `idle' and a send's wait.
+/// The round's end: one round for `idle` and a send's wait.
 fn end_round(wait: Wait) -> Flow {
     if wait.limit == Limit::Idle || wait.send_proc != Value::NIL { Flow::Finish(wait) } else { Flow::Again(wait) }
 }
 
-/// GNU's maybe_quit as the wait ends, and its answer: the bytes the
+/// GNU's `maybe_quit` as the wait ends, and its answer: the bytes the
 /// awaited process sent, else the largest read.
 fn finish(cx: &mut Leaf<'_>, mut wait: Wait) -> Next {
     if !wait.read_kbd { cx.maybe_quit()?; }
-    if wait.wait_proc != Value::NIL {
-        let nbytes = cx.process_nbytes(wait.wait_proc)?;
+    if wait.target != Value::NIL {
+        let nbytes = cx.process_nbytes(wait.target)?;
         if nbytes != wait.prev_nbytes { wait.got = nbytes - wait.prev_nbytes; }
     }
-    Ok(Step::Done(if wait.boolean { flag(wait.got > 0) } else { fixnum(wait.got)? }))
+    Ok(Step::Done(if wait.boolean { Value::from_bool(wait.got > 0) } else { checked_fixnum(wait.got)? }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, Value, saved_sources};
+    use crate::subprocess::endpoint::READABLE;
+
+    fn int(n: i64) -> Value {
+        Value::integer(n).unwrap()
+    }
+
+    #[test]
+    fn a_parked_selects_sources_come_back_exactly_or_not_at_all() {
+        // A descriptor on Unix, a key on Windows (slot 5, generation 1).
+        let n = if cfg!(unix) { 5 } else { (1 << 24) | 5 };
+        let source = romacs_core::turn::source_from_number(n).unwrap();
+        assert_eq!(saved_sources(&[int(n), int(i64::from(READABLE))]).ok(), Some(vec![(source, READABLE)]));
+        assert_eq!(saved_sources(&[]).ok(), Some(vec![]));
+        assert!(matches!(saved_sources(&[int(n)]), Err(Fault::Error(_))), "half a pair");
+        assert!(matches!(saved_sources(&[Value::NIL, int(1)]), Err(Fault::Wrong("fixnump", _))), "no integer");
+        assert!(matches!(saved_sources(&[int(-1), int(1)]), Err(Fault::Error(_))), "-1 is no stand-in");
+        assert!(matches!(saved_sources(&[int(1 << 56), int(1)]), Err(Fault::Error(_))), "past a source's range on both");
+        assert!(matches!(saved_sources(&[int(n), int(1 << 20)]), Err(Fault::Error(_))), "events past an i16");
+    }
 }

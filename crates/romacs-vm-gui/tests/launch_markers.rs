@@ -3,6 +3,7 @@
 //! whichever way it starts one (`call-process`, `make-process` on a pipe or
 //! a pty, the terminal's shell). A variable beside them passes through, so
 //! each child's environment is read.
+#![cfg(unix)] // the terminal and /usr/bin/env
 #[path = "support/installed.rs"]
 mod installed;
 #[path = "../../romacs-vm/tests/support/own_test.rs"]
