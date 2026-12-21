@@ -192,8 +192,8 @@ fn gnu_loadup_limits_are_sustained_and_then_signal() {
 
 #[test]
 fn compiler_moderate_nesting_compiles_in_child() {
-    // Compiler recursion grows within a bounded allowance, then is refused
-    // on remaining bytes (see compiler_remaining_stack_guard_is_recoverable).
+    // Compiler recursion grows as it needs, to `NESTING_LIMIT` steps
+    // (see compiler_remaining_stack_guard_is_recoverable).
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &own_test::name(module_path!(), "compiler_native_stack_worker"), "--nocapture"])
         .env("ROMACS_DEPTH_COMPILER_CHILD", "1").output().unwrap();
@@ -237,13 +237,17 @@ fn compile_with_low_native_headroom(vm: &mut Vm) -> Result<usize, String> {
     result
 }
 
+/// A compile begun with less than the headroom left runs on a segment of its
+/// own: how much native stack a caller left does not decide whether a form
+/// compiles (it refused before, upstream's guard, whose name this keeps;
+/// `NESTING_LIMIT` decides).
 #[test]
 fn compiler_remaining_stack_guard_is_recoverable() {
     if std::env::var_os("ROMACS_DEPTH_NATIVE_GAP_CHILD").is_some() {
         std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(|| {
             let mut vm = Vm::new();
             let got = compile_with_low_native_headroom(&mut vm);
-            assert_eq!(got, Err("native stack exhausted while compiling Lisp".into()), "DEPTH_NATIVE_GAP: {got:?}");
+            assert!(got.is_ok(), "DEPTH_NATIVE_GAP: {got:?}");
             assert_eq!(vm.eval_source("42").unwrap().display().unwrap(), "42", "DEPTH_NATIVE_GAP_REUSE");
             println!("DEPTH_NATIVE_GAP_OK stack_bytes=2097152");
         }).unwrap().join().unwrap();
@@ -270,8 +274,8 @@ fn gnu_real_compiler_fixtures_survive_on_two_mib() {
                 let mut vm = Vm::new();
                 let end = vm.read_source(tail).unwrap().unwrap().1;
                 let got = vm.compile_source(&tail[..end]);
-                assert!(got.is_ok() || got == Err("native stack exhausted while compiling Lisp".into()),
-                    "DEPTH_GNU_FIXTURE_RESULT: {origin}: {got:?}");
+                // A stack's bound is known here: the compiler grows, never refuses.
+                assert!(got.is_ok(), "DEPTH_GNU_FIXTURE_RESULT: {origin}: {got:?}");
                 println!("DEPTH_GNU_FIXTURE_OK {origin} stack_bytes=2097152 result={got:?}");
                 assert_eq!(vm.eval_source("42").unwrap().display().unwrap(), "42", "DEPTH_GNU_FIXTURE_REUSE");
             }
@@ -400,3 +404,91 @@ fn escaping_evals_leave_the_level_accounting_as_it_was() {
           (vector (condition-case e (depth-call 150) (excessive-lisp-nesting e)) seen))",
         "[(excessive-lisp-nesting 101) 99]", "DEPTH_ESCAPED_EVALS");
 }
+
+/// What each probe of `nesting_decides_the_same_on_every_stack` gives on a
+/// thread of STACK bytes: a datum N levels deep evaluated, a macro's
+/// expansion and a lambda's body that deep, `cond`, `and` and `or` with
+/// 200,000 clauses or arguments (a `cond` also with a dotted clause or one
+/// that is no list among them, and first), GNU's `cond` at its edges, a
+/// function defined from a body 40,000 deep (refused as its lambda converts,
+/// as `lambda`), a backquote template 10,000 deep, a form that
+/// contains itself, a deep expansion by an expander that asks for a
+/// collection (which the compile holds off: none runs inside one), and a
+/// small form after them all.
+fn nesting_probes(stack: usize) -> Vec<String> {
+    std::thread::Builder::new().stack_size(stack).spawn(|| {
+        let mut vm = Vm::new();
+        let mut seen = vec![];
+        let prelude = "(defun nest (n leaf head) (let ((x leaf) (i 0)) (while (< i n) (setq x (list head x)) (setq i (1+ i))) x))
+            (defun wide (n item) (let ((x nil) (i 0)) (while (< i n) (setq x (cons item x)) (setq i (1+ i))) x))
+            (defmacro deep-plus (n) (nest n 0 '1+))
+            (defmacro deep-collected (n) (garbage-collect) (nest n 0 '1+))";
+        assert!(vm.eval_source(prelude).is_ok(), "NESTING_PRELUDE");
+        let mut probe = |name: &str, form: String| {
+            let got = eval_display(&mut vm, &format!("(condition-case e {form} (error e))"));
+            seen.push(format!("{name}: {}", got.unwrap_or_else(|e| format!("VM-ERROR {e}"))));
+        };
+        for n in [2_000, 8_000, 16_000, 16_385, 40_000, 100_000] {
+            probe(&format!("eval 1+ {n}"), format!("(eval (nest {n} 0 '1+) t)"));
+            probe(&format!("eval progn {n}"), format!("(eval (nest {n} 7 'progn) t)"));
+            probe(&format!("macro {n}"), format!("(eval '(deep-plus {n}) t)"));
+            probe(&format!("lambda {n}"), format!("(funcall (eval (list 'lambda nil (nest {n} 0 '1+)) t))"));
+        }
+        probe("cond 200000", "(eval (cons 'cond (append (wide 200000 '((eq 1 2) 1)) '((t 7)))) t)".into());
+        probe("cond dotted 200000", "(eval (cons 'cond (append (wide 100000 '((eq 1 2) 1)) '((nil . x)) (wide 100000 '((eq 1 2) 1)) '((t 6)))) t)".into());
+        probe("cond bad 200000", "(eval (cons 'cond (append (wide 100000 '((eq 1 2) 1)) '(5) (wide 100000 '((eq 1 2) 1)) '((t 6)))) t)".into());
+        probe("cond bad first", "(eval (cons 'cond (cons 5 (wide 100000 '((eq 1 2) 1)))) t)".into());
+        probe("cond edges", "(list (cond (t 1) 5) (cond (t . x)) (cond (t 3 . x)) (eval (cons 'cond (append (wide 1000 '((eq 1 2) 1)) '((nil . x) (7)))) t))".into());
+        probe("defun 40000", "(progn (defalias 'deep-body (eval (list 'lambda nil (nest 40000 0 '1+)) t)) (deep-body))".into());
+        probe("and 200000", "(eval (cons 'and (append (wide 200000 t) '(8))) t)".into());
+        probe("or 200000", "(eval (cons 'or (append (wide 200000 nil) '(9))) t)".into());
+        probe("backquote 10000", "(length (eval (list '\\` (nest 10000 'x 'list)) t))".into());
+        probe("cycle", "(eval (let ((c (list '1+ 0))) (setcar (cdr c) c) c) t)".into());
+        probe("collected 10000", "(eval '(deep-collected 10000) t)".into());
+        probe("after", "(+ 40 2)".into());
+        seen
+    }).unwrap().join().unwrap()
+}
+
+/// The depth a form may nest decides whether it evaluates, never the
+/// native stack a thread has: on 256 KiB, 1 MiB (Windows's main thread),
+/// 8 MiB (Linux's) and 64 MiB (the editor's evaluator) every probe gives the
+/// same, which is the contract's (`eval_depth::NESTING_LIMIT`): to 16,000
+/// levels a value, past 16,384 "source nesting limit exceeded", width any,
+/// no crash. Run in a child, as a stack overflow would end the process.
+#[test]
+fn nesting_decides_the_same_on_every_stack() {
+    if std::env::var_os("ROMACS_NESTING_CHILD").is_some() {
+        let stacks = [256 << 10, 1 << 20, 8 << 20, 64 << 20];
+        let seen: Vec<Vec<String>> = stacks.iter().map(|&stack| nesting_probes(stack)).collect();
+        for (stack, got) in stacks.iter().zip(&seen) {
+            assert_eq!(got, &seen[0], "NESTING_SAME: {stack} bytes against 256 KiB");
+        }
+        for line in &seen[0] {
+            println!("NESTING {line}");
+        }
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &own_test::name(module_path!(), "nesting_decides_the_same_on_every_stack"), "--nocapture"])
+        .env("ROMACS_NESTING_CHILD", "1").output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "NESTING_PROCESS: {:?}: {stdout} {}", out.status.code(), String::from_utf8_lossy(&out.stderr));
+    let seen: Vec<&str> = stdout.lines().filter_map(|line| line.strip_prefix("NESTING ")).collect();
+    let refused = "(error \"source nesting limit exceeded\")";
+    for n in [2_000, 8_000, 16_000] {
+        assert!(seen.contains(&format!("eval 1+ {n}: {n}").as_str()), "NESTING_VALUE {n}: {seen:?}");
+        assert!(seen.contains(&format!("eval progn {n}: 7").as_str()), "NESTING_PROGN {n}: {seen:?}");
+        assert!(seen.contains(&format!("macro {n}: {n}").as_str()), "NESTING_MACRO {n}: {seen:?}");
+        assert!(seen.contains(&format!("lambda {n}: {n}").as_str()), "NESTING_LAMBDA {n}: {seen:?}");
+    }
+    for n in [40_000, 100_000] {
+        assert!(seen.contains(&format!("eval 1+ {n}: {refused}").as_str()), "NESTING_REFUSED {n}: {seen:?}");
+    }
+    let defun = format!("defun 40000: {refused}");
+    for expected in ["cond 200000: 7", "cond dotted 200000: 6", "cond bad 200000: (wrong-type-argument listp 5)",
+        "cond bad first: (wrong-type-argument listp 5)", "cond edges: (1 nil 3 7)", &defun, "and 200000: 8", "or 200000: 9", "backquote 10000: 2", &format!("cycle: {refused}"), "collected 10000: 10000", "after: 42"] {
+        assert!(seen.contains(&expected), "NESTING_EXPECTED {expected}: {seen:?}");
+    }
+}
+

@@ -141,16 +141,11 @@ impl Vm {
     pub(super) fn eval_quoted_form(&self, value: Value) -> Form {
         Form::List(vec![Form::Sym("quote".into()), Form::Object(crate::handle::FormObject::new(self, value))])
     }
-    /// `datum_form` at DEPTH. While DEPTH is within the reader's (to 256),
+    /// `datum_form` at DEPTH, which `datum_form` holds to `NESTING_LIMIT`:
     /// the native stack grows when less than the red zone is left, as in
     /// `form_inner`, so a datum read that deep converts on a small thread
-    /// too. Past it the stack's own room bounds the depth, as `datum_form`
-    /// checks: that check is what stops a cycle through cars (`#1=(#1#)`),
-    /// which growing without the cap would follow until memory ran out.
+    /// too, and a cycle through cars (`#1=(#1#)`) ends at that limit.
     fn grown_datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
-        if depth > 256 {
-            return self.datum_form(value, depth, mode);
-        }
         stacker::maybe_grow(READ_STACK_RED_ZONE, READ_STACK_SEGMENT, || self.datum_form(value, depth, mode))
     }
     fn datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
@@ -158,8 +153,9 @@ impl Vm {
         // name while the flag is set, else an object evaluating to itself.
         let value = self.sympos_bare(value);
         // GNU's eval has no nesting limit of its own, only the C stack: a
-        // macro's expansion may nest deeper than any source does.
-        if depth > 256 && !crate::eval_depth::native_stack_room() {
+        // macro's expansion may nest deeper than any source does, so the
+        // limit is the compiler's, the same on every stack, not the reader's.
+        if depth >= crate::eval_depth::NESTING_LIMIT {
             return Err("source nesting limit exceeded".into());
         }
         if value.tag() == 0 && value != Value::NIL {

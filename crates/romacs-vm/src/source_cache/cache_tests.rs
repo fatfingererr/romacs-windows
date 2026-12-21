@@ -252,3 +252,33 @@ fn clearing_lookups_keeps_prepared_code_and_the_lisp_counters() {
     assert_eq!(vm.display(counters).unwrap(), format!("[{} {} {} 9 0]", stats.hits, stats.compilations, stats.invalidations));
     assert_eq!(vm.prepared_ir(PreparedHandle(handle.0 + 1)).unwrap_err(), "invalid prepared handle");
 }
+
+/// The cache's walks over a form take any depth a datum converts to on a
+/// small thread (grown a level at a time), and its stamp refuses past
+/// `STAMP_DEPTH` rather than recurse: no key, so no cache, and no overflow. A
+/// form at that depth is stamped, on stack grown for it.
+#[test]
+fn the_cache_walks_a_form_of_any_depth_on_a_small_thread() {
+    fn nest(depth: usize, leaf: Form) -> Form {
+        (0..depth).fold(leaf, |inner, _| Form::List(vec![Form::Sym("f".into()), inner]))
+    }
+    let seen = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(|| {
+            let deep = nest(20_000, Form::Sym("leaf".into()));
+            let mut names = NameSet::default();
+            collect_symbols(&deep, &mut names);
+            let shallow = nest(STAMP_DEPTH - 1, Form::Int(1));
+            (
+                names.len(),
+                contains_identity(&deep),
+                stamp_depth(std::slice::from_ref(&deep)),
+                stamp_depth(std::slice::from_ref(&shallow)),
+                form_stamp(std::slice::from_ref(&shallow), STAMP_DEPTH).len() > STAMP_DEPTH,
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(seen, (2, false, None, Some(STAMP_DEPTH), true));
+}
