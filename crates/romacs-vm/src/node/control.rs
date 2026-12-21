@@ -158,7 +158,7 @@ impl Builder {
 impl Vm {
     /// The datum equivalents of the tree rewrites in expand.rs. An ordinary
     /// funcall still goes through alias resolution.
-    pub(super) fn datum_rewrite(
+    pub(crate) fn datum_rewrite(
         &mut self,
         b: &mut Builder,
         whole: Node<'_>,

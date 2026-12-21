@@ -68,7 +68,7 @@ pub(crate) fn form_nodes(forms: &[Form]) -> Vec<Node<'_>> {
 impl Vm {
     /// NODE's elements when it is a proper list (nil is the empty one), as
     /// `Form::list` reads a form.
-    fn node_items<'a>(&self, node: Node<'a>) -> Result<Vec<Node<'a>>> {
+    pub(crate) fn node_items<'a>(&self, node: Node<'a>) -> Result<Vec<Node<'a>>> {
         match node {
             Node::F(form) => Ok(form_nodes(form.list()?)),
             Node::V(value) => match self.conses().take_list(value, LENGTH) {
@@ -185,6 +185,7 @@ impl Vm {
     /// datum in turn. The regimes that defer or interpret (`expr_inner`),
     /// and the shapes only the tree compiler handles, convert that node.
     fn expr_value(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
+        let _step = eval_depth::compile_step_open()?;
         if eval_depth::compile_room() { self.expr_datum(b, value) } else { self.expr_datum_stepped(b, value) }
     }
 

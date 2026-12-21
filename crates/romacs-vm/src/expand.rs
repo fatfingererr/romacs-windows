@@ -278,7 +278,13 @@ impl Walk {
         Ok(Part::of(expression))
     }
 
+    /// A level of the template, on native stack grown when short
+    /// (`eval_depth::grown`): a template nests as deep as its form does.
     fn process(&self, s: Rest, level: i64) -> Processed {
+        crate::eval_depth::grown(|| self.process_level(s, level))
+    }
+
+    fn process_level(&self, s: Rest, level: i64) -> Processed {
         match s.items.first() {
             None => self.atom(s.tail, level),
             Some(first) if same(first, &self.unquote) => {
