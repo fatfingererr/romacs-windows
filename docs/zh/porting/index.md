@@ -10,10 +10,11 @@ Windows 设计在共享 Romacs 契约之下适配原生机制。本指南以能�
 2. [决策规则](/zh/porting/decision-rules)解释如何选择原生机制。
 3. [基础机制](/zh/porting/foundation/)涵盖路径、构建输入、编译、分配与协议。
 4. [原生运行时](/zh/porting/runtime/)涵盖身份、文件、源码注册、栈行为与 Lisp 兼容性。
-5. [图形宿主](/zh/porting/gui/)涵盖窗口、字体、输入、保存与显示集成。
-6. [进程](/zh/porting/processes/)涵盖完成、创建、事件、同步调用与恢复。
-7. [代理](/zh/porting/agents/)涵盖 stdio 宿主、本地服务、持久化、重放与生命周期。
-8. [能力矩阵](/zh/porting/capability-matrix)把实现陈述绑定到不可变 commit。
+5. [Lisp 嵌套深度](/zh/porting/lisp-depth/)说明形式可以嵌套多深、展开多宽，与 GNU Emacs 和 Neomacs 的比较，以及决定边界的计数机制。
+6. [图形宿主](/zh/porting/gui/)涵盖窗口、字体、输入、保存与显示集成。
+7. [进程](/zh/porting/processes/)涵盖完成、创建、事件、同步调用与恢复。
+8. [代理](/zh/porting/agents/)涵盖 stdio 宿主、本地服务、持久化、重放与生命周期。
+9. [能力矩阵](/zh/porting/capability-matrix)把实现陈述绑定到不可变 commit。
 
 **静态阅读规则。** 每项实现陈述都指向完整 commit hash。设计契约与其实现证据属于不同类型的陈述。
 

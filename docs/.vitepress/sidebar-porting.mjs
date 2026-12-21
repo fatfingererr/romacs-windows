@@ -127,6 +127,57 @@ export default [
         ]
       },
       {
+        "text": "Lisp Nesting Depth",
+        "link": "/porting/lisp-depth/",
+        "collapsed": true,
+        "items": [
+          {
+            "text": "Overview",
+            "link": "/porting/lisp-depth/"
+          },
+          {
+            "text": "Where Romacs Spends Native Stack",
+            "link": "/porting/lisp-depth/runtime-paths"
+          },
+          {
+            "text": "GNU Emacs",
+            "link": "/porting/lisp-depth/gnu-emacs"
+          },
+          {
+            "text": "Neomacs",
+            "link": "/porting/lisp-depth/neomacs"
+          },
+          {
+            "text": "Three Engines Compared",
+            "link": "/porting/lisp-depth/comparison"
+          },
+          {
+            "text": "Measuring Depth",
+            "link": "/porting/lisp-depth/measurements"
+          },
+          {
+            "text": "Nesting Resource Contract",
+            "link": "/porting/lisp-depth/resource-contract"
+          },
+          {
+            "text": "Count-and-Grow Design",
+            "link": "/porting/lisp-depth/design"
+          },
+          {
+            "text": "Optimized Dispatch on Windows",
+            "link": "/porting/lisp-depth/optimized-dispatch"
+          },
+          {
+            "text": "Verification",
+            "link": "/porting/lisp-depth/verification"
+          },
+          {
+            "text": "Limits and Open Questions",
+            "link": "/porting/lisp-depth/open-questions"
+          }
+        ]
+      },
+      {
         "text": "Graphical Host",
         "link": "/porting/gui/",
         "collapsed": true,

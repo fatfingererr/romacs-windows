@@ -10,6 +10,8 @@
 
 **驗證形式。** 深度巢狀的有效輸入、無效輸入、限制耗盡與清理，同時測試成長和回傳路徑。
 
+**深入閱讀。** [Lisp 巢狀深度](/zh-tw/porting/lisp-depth/)記錄完整研究：所有消耗原生堆疊的路徑、GNU Emacs 與 Neomacs 的機制和量測結果比較，以及讓任何執行緒和建置都得到相同答案的計數與成長設計。
+
 ---
 
 <small>更多見：[Windows 設計基線](https://github.com/fatfingererr/romacs-windows/blob/7335923d8dc3a059f3932af448654afa9accf460/README.md) `7335923d`</small>
