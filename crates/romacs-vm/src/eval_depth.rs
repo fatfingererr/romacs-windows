@@ -143,14 +143,13 @@ impl Vm {
         if f.is_leaf() { self.literal(f) } else { grown(|| self.literal(f)) }
     }
     /// `expr` of F, a form the compiler made for this step (an expansion, a
-    /// rewrite, a datum's tree, a call it built), then F dropped by a loop
-    /// (`Form::discard`): a form the compiler made can nest deeper than any
+    /// rewrite, a datum's tree, a call it built), then F dropped, by a loop
+    /// as every form drops (`Drop for Form`): a form the compiler made can
+    /// nest deeper than any
     /// stack (a `cond` of many clauses becomes as deep a chain of `if`), and
     /// a refusal returns through every step with little room left.
     pub(crate) fn expr_owned(&mut self, b: &mut Builder, f: Form) -> Result<usize> {
-        let compiled = self.expr(b, &f);
-        f.discard();
-        compiled
+        self.expr(b, &f)
     }
     /// `expr_inner` of F as a step `compile_room` refused to run in place,
     /// its closure out of `expr`'s frame, which every level of a compile holds.
@@ -278,7 +277,7 @@ mod tests {
     /// the deep form compiles again, and so does a small one. A compile
     /// entered with less than the headroom left still refuses at once
     /// (`tests/eval_depth.rs` holds that too). The test's own deep forms
-    /// drop by a loop (`Form::discard`).
+    /// drop by a loop, as every form does (`Drop for Form`).
     #[test]
     fn compile_grows_within_its_bound_on_a_small_thread() {
         let seen = std::thread::Builder::new().stack_size(256 << 10).spawn(|| {
@@ -305,8 +304,8 @@ mod tests {
                 (form, depth) = (items.last().unwrap(), depth + 1);
             }
             seen.push(depth.to_string());
-            quoted.discard();
-            copy.discard();
+            drop(quoted);
+            drop(copy);
             let (cycle, _) = vm.read_source_raw("#1=(+ 1 #1#)").unwrap().unwrap();
             let compiled = vm.compile_request(crate::node::Node::V(cycle)).map(|(f, _)| f);
             seen.push(ran(&mut vm, compiled));
@@ -327,7 +326,7 @@ mod tests {
             let or = (0..2000).fold(Form::Int(7), |inner, _| Form::List(vec![Form::Sym("or".into()), Form::Sym("nil".into()), inner]));
             let compiled = vm.compile(&or);
             seen.push(ran(&mut vm, compiled));
-            or.discard();
+            drop(or);
             let clauses = (0..100_000).map(|_| Form::List(vec![Form::Sym("nil".into()), Form::Int(1)]));
             let cond = Form::List(std::iter::once(Form::Sym("cond".into())).chain(clauses).collect());
             let compiled = vm.compile(&cond);
@@ -362,7 +361,7 @@ mod tests {
             let deep = low * 3 / 4;
             let pair = Form::List(vec![Form::Sym("progn".into()), plus_chain(deep), plus_chain(deep)]);
             let both = vm.compile(&pair).and_then(|f| vm.execute_raw(f)).and_then(|value| vm.display(value));
-            pair.discard();
+            drop(pair);
             (deep, both, compiles(&mut vm, 2 * deep))
         }).unwrap().join().unwrap();
         assert_eq!((both, twice), (Ok(deep.to_string()), false));
@@ -376,9 +375,7 @@ mod tests {
     /// Whether `plus_chain` N compiles.
     fn compiles(vm: &mut Vm, n: usize) -> bool {
         let form = plus_chain(n);
-        let compiled = vm.compile(&form).is_ok();
-        form.discard();
-        compiled
+        vm.compile(&form).is_ok()
     }
 
     /// A step refused inside an open compile leaves the compile's allowance

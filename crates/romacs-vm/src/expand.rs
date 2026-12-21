@@ -129,14 +129,17 @@ impl<'a> Rest<'a> {
 type Processed = std::result::Result<Part, BadTemplate>;
 
 /// What a constant part evaluates to (`backquote-listify's `eval').
-fn constant_value(form: Form) -> std::result::Result<Form, BadTemplate> {
-    match form {
-        Form::List(mut items) if matches!(items.first(), Some(Form::Sym(name)) if name == "quote") => {
+fn constant_value(mut form: Form) -> std::result::Result<Form, BadTemplate> {
+    match &form {
+        Form::List(items) if matches!(items.first(), Some(Form::Sym(name)) if name == "quote") => {
+            let mut items = form.take_items();
             if items.len() != 2 { return Err(BadTemplate::Quote(items.len() - 1)); }
             Ok(items.pop().expect("two items"))
         }
-        Form::Dotted(items, tail) if matches!(items.first(), Some(Form::Sym(name)) if name == "quote") => Err(BadTemplate::Dotted(*tail)),
-        form => Ok(form),
+        Form::Dotted(items, _) if matches!(items.first(), Some(Form::Sym(name)) if name == "quote") => {
+            Err(BadTemplate::Dotted(form.take_tail().unwrap_or_else(nil)))
+        }
+        _ => Ok(form),
     }
 }
 
@@ -144,9 +147,13 @@ fn constant_value(form: Form) -> std::result::Result<Form, BadTemplate> {
 fn prepended(values: Vec<Form>, end: Form) -> Form {
     if values.is_empty() { return end; }
     let mut items: Vec<Form> = values.into_iter().rev().collect();
+    let mut end = end;
     match end {
-        Form::List(rest) => { items.extend(rest); Form::List(items) }
-        Form::Dotted(rest, tail) => { items.extend(rest); Form::Dotted(items, tail) }
+        Form::List(_) => { items.extend(end.take_items()); Form::List(items) }
+        Form::Dotted(..) => {
+            items.extend(end.take_items());
+            Form::Dotted(items, Box::new(end.take_tail().unwrap_or_else(nil)))
+        }
         end if is_nil(&end) => Form::List(items),
         end => Form::Dotted(items, Box::new(end)),
     }
@@ -213,9 +220,11 @@ impl Walk {
         let shown = self.process(Rest { items, tail: None }, level)?;
         if shown.kind == Kind::Constant { return Ok(Part::constant(vector.clone())); }
         let applied = |form| call("apply", vec![call("function", vec![s("vector")]), form]);
-        let form = match shown.form {
-            Form::List(mut items) if matches!(items.first(), Some(Form::Sym(name)) if name == "list" || name == "append") => {
+        let mut shown = shown.form;
+        let form = match shown {
+            Form::List(ref items) if matches!(items.first(), Some(Form::Sym(name)) if name == "list" || name == "append") => {
                 let vectored = if matches!(&items[0], Form::Sym(name) if name == "list") { "vector" } else { "vconcat" };
+                let mut items = shown.take_items();
                 items[0] = s(vectored);
                 Form::List(items)
             }

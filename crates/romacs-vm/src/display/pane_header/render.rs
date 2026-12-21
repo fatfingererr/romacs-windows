@@ -324,8 +324,9 @@ fn header_items(spec: &[BarItem], look: Option<HeaderLook>) -> impl Iterator<Ite
     spec.iter().filter(move |i| host || !i.frame_wide()).chain(extra)
 }
 
-fn humanise_mode_name(form: Form) -> Form {
-    let Form::List(mut items) = form else { return form };
+fn humanise_mode_name(mut form: Form) -> Form {
+    if !matches!(form, Form::List(_)) { return form; }
+    let mut items = form.take_items();
     match items.first() {
         Some(Form::Sym(s)) if s == "lexical-binding" && items.len() >= 2 => { items[1] = Form::String(String::new()); Form::List(items) }
         Some(Form::Sym(s)) if s == ":eval" => Form::List(items),
