@@ -434,6 +434,14 @@ const BOUNDED_SELF_CALLS: &[(&str, u64, &str)] = &[
     ("signal_handlers::prepare", 1, "calls itself once at most: the inner call passes `debugger` false, which the self-call needs"),
 ];
 
+/// Calls a path between two ticks makes at most once, by the source, and
+/// why: each is left out of the cycles, and one crossing of it is counted in
+/// the bound, with what comes before and after it to the ticks (as a
+/// FLOORED function's).
+const ONCE_EDGES: &[(&str, &str, &str)] = &[
+    ("calls::resolve_entry", "calls::invoke_full", "`resolve_entry` hands `invoke_full` only a target that is no closure, generated primitive or value primitive; `invoke_full` resolves the whole alias chain first, so the `invoke_out` it reaches has a closure, whose entry ticks, or a value primitive, which `resolve_entry` sends to `cached_primitive`"),
+];
+
 /// Functions that give every kept frame back, and why: a call or jump to
 /// one ends what the frames before it keep. The source's contract, which the
 /// reading takes as given: `polled` continues only `At` or `Stop`, and on
@@ -644,10 +652,11 @@ struct Report {
     /// The functions whose indirect calls (not through a slot) are taken as
     /// calls of native code, which returns: the reading's assumption.
     assumed: Vec<String>,
-    /// The functions of `FLOORED` found, each checking the floor: the
-    /// cycles through them are bounded by it, not by the poll.
+    /// The functions of `FLOORED` found, each checking the floor (the cycles
+    /// through them are bounded by it, not by the poll), and the edges of
+    /// `ONCE_EDGES` found: what the reading cuts from its cycles.
     floored: Vec<String>,
-    /// The most kept on a path that crosses an edge into one of them once.
+    /// The most kept on a path that crosses one of those cut edges.
     crossing: u64,
 }
 
@@ -719,8 +728,9 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     let n = functions.len();
     let (any, reset) = (n, n + 1);
     let mut edges: Vec<(usize, usize, u64)> = Vec::new();
-    // The edges into FLOORED's functions, left out of the graph.
-    let mut cut: Vec<(usize, usize, u64)> = Vec::new();
+    // The edges left out of the graph, each with its kind: into a FLOORED
+    // function (by its place in `floored`), or one of ONCE_EDGES (after them).
+    let mut cut: Vec<(usize, usize, u64, usize)> = Vec::new();
     let mut recursion = 0u64;
     // The first dispatch each function reaches before a tick: where a cycle's witness leaves.
     let mut untick: BTreeMap<usize, u64> = BTreeMap::new();
@@ -758,8 +768,9 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
                 }
                 let bounded = (g == f && op == "call").then(|| BOUNDED_SELF_CALLS.iter().find(|(n, _, _)| *n == name.as_str()).map(|(_, times, _)| times * w)).flatten();
                 if let Some(bytes) = bounded { recursion = recursion.max(bytes); }
-                let unfollowed = bounded.is_some() || STOPS.iter().any(|(callee, _)| functions[g].0 == *callee) || floored.contains(&g);
-                if (op == "call" || op.starts_with('j')) && floored.contains(&g) { cut.extend(from.iter().map(|&u| (u, g, w))); }
+                let kind = floored.iter().position(|&x| x == g).or_else(|| ONCE_EDGES.iter().position(|(a, b, _)| a == name && *b == functions[g].0).map(|k| floored.len() + k));
+                let unfollowed = bounded.is_some() || STOPS.iter().any(|(callee, _)| functions[g].0 == *callee) || kind.is_some();
+                if let Some(kind) = kind.filter(|_| op == "call" || op.starts_with('j')) { cut.extend(from.iter().map(|&u| (u, g, w, kind))); }
                 if (op == "call" || op.starts_with('j')) && !unfollowed { to = Some((g, w)); }
             }
             if let Some((g, w)) = to { edges.extend(from.into_iter().map(|u| (u, g, w))); }
@@ -777,30 +788,31 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     for &(u, v, w) in &edges { out[u].push((v, w)); }
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); order.len()];
     for (u, &c) in component.iter().enumerate() { members[c].push(u); }
-    // The most kept on a path to each component; none starts in a FLOORED
-    // function, which only a cut edge reaches: its crossings are below.
-    let mut value: Vec<Option<u64>> = (0..order.len()).map(|c| (!members[c].iter().all(|u| floored.contains(u))).then_some(0)).collect();
-    for &c in order.iter().rev() {
-        let Some(at) = value[c] else { continue };
-        for &u in &members[c] {
-            for &(v, w) in &out[u] {
-                if component[v] != c { value[component[v]] = Some(value[component[v]].map_or(at + w, |x| x.max(at + w))); }
+    // The most kept on a path to each component between two ticks, by the
+    // kinds of cut edge the path has crossed (a mask, each kind at most once):
+    // none starts in a FLOORED function, which only its cut edges reach, but
+    // one the reading sees no way into is counted from itself.
+    let kinds = floored.len() + ONCE_EDGES.len();
+    let mut by_mask: Vec<Vec<Option<u64>>> = vec![vec![None; order.len()]; 1 << kinds];
+    for c in 0..order.len() { if !members[c].iter().all(|u| floored.contains(u)) { by_mask[0][c] = Some(0); } }
+    let raise = |slot: &mut Option<u64>, v: u64| *slot = Some(slot.map_or(v, |x| x.max(v)));
+    for (j, &f) in floored.iter().enumerate() { raise(&mut by_mask[1 << j][component[f]], 0); }
+    for mask in 0..by_mask.len() {
+        for &c in order.iter().rev() {
+            let Some(at) = by_mask[mask][c] else { continue };
+            for &u in &members[c] {
+                for &(v, w) in &out[u] {
+                    if component[v] != c { raise(&mut by_mask[mask][component[v]], at + w); }
+                }
             }
         }
-    }
-    // The most kept from each component on: what follows a cut edge.
-    let mut after = vec![0u64; order.len()];
-    for &c in &order {
-        for &u in &members[c] {
-            for &(v, w) in &out[u] {
-                if component[v] != c { after[c] = after[c].max(w + after[component[v]]); }
-            }
+        for &(u, v, w, kind) in &cut {
+            if mask & (1 << kind) == 0 && let Some(at) = by_mask[mask][component[u]] { raise(&mut by_mask[mask | (1 << kind)][component[v]], at + w); }
         }
     }
-    // A floored function whose way in the reading does not see is counted from itself.
-    let crossing = cut.iter().filter_map(|&(u, f, w)| value[component[u]].map(|before| before + w + after[component[f]]))
-        .chain(floored.iter().map(|&f| after[component[f]])).max().unwrap_or(0);
-    let per_tick = value.iter().flatten().copied().max().unwrap_or(0).max(crossing);
+    let most = |masks: &[Vec<Option<u64>>]| masks.iter().flatten().flatten().copied().max().unwrap_or(0);
+    let crossing = most(&by_mask[1..]);
+    let per_tick = most(&by_mask);
     let running = functions.iter().filter(|(_, a, _, _)| dispatching.contains(a)).map(|(_, _, _, u)| u.bytes).max().unwrap_or(0);
     // The driver's chain below the room's measure (`entry::execute_args_on`
     // and the driver itself, each once a run), and a nested run's.
@@ -816,7 +828,8 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     if !unknown.is_empty() {
         return Err(format!("indirect calls not known to reach native code alone (INDIRECT_NATIVE): {unknown:?}"));
     }
-    let floored = floored.iter().map(|&i| functions[i].0.clone()).collect();
+    let once: BTreeSet<usize> = cut.iter().filter(|c| c.3 >= floored.len()).map(|c| c.3 - floored.len()).collect();
+    let floored = floored.iter().map(|&i| functions[i].0.clone()).chain(once.iter().map(|&k| format!("{} -> {} (once)", ONCE_EDGES[k].0, ONCE_EDGES[k].1))).collect();
     let report = Report { kept: kept.into_iter().map(|((a, b), f)| (a, b, f)).collect(), per_tick, running, driving, recursion, bound, room: layout.room, assumed: assumed.into_iter().collect(), floored, crossing };
     if bound > layout.room { return Err(format!("{report:?}: the kept frames may exceed the room above the native floor")); }
     Ok(report)
@@ -1134,7 +1147,7 @@ fn every_windows_dispatch_is_bounded() {
     println!("{binary}: {} engine functions; frames kept by calls (caller -> callee, bytes):", functions.len());
     for (a, b, f) in &report.kept { println!("  {a} -> {b}: {f}"); }
     println!("indirect calls taken as native code's (not dispatching): {}", report.assumed.join(", "));
-    println!("cycles bounded by the native floor, not the poll (FLOORED): {}; one crossing keeps at most {} bytes", report.floored.join(", "), report.crossing);
+    println!("cut from the cycles (FLOORED, ONCE_EDGES): {}; a path crossing them keeps at most {} bytes", report.floored.join(", "), report.crossing);
     println!("most kept between two checked ticks {} bytes; largest dispatching frame {}; driver {}; bounded self-calls {}; bound (POLL_TICKS + 1) x {} + {} + {} + {} = {} of {} bytes",
         report.per_tick, report.running, report.driving, report.recursion, report.per_tick, report.running, report.driving, report.recursion, report.bound, report.room);
 }
@@ -1299,6 +1312,26 @@ fn a_cycle_through_the_floor_is_bounded_by_it() {
         ("romacs_vm::threaded::unwind::native_stack_failure", failure, 8),
     ]).unwrap_err();
     assert!(e.contains("unmetered"), "a floor check alone is not enough off the list: {e}");
+}
+
+/// A cycle through an edge of ONCE_EDGES: cut from the cycles, the edge
+/// counted once in the bound, with what comes before and after it; the same
+/// cycle by another edge is refused.
+#[test]
+fn a_cycle_through_an_edge_taken_once_is_counted_once() {
+    let full: &[&str] = &["0000000160000000: sub         rsp,8h", "0000000160000004: call        0000000160001000", "0000000160000009: add         rsp,8h", "000000016000000D: ret", "000000016000000E: jmp         qword ptr [r8+20h]"];
+    let resolve: &[&str] = &["0000000160001000: sub         rsp,18h", "0000000160001004: call        0000000160000000", "0000000160001009: add         rsp,18h", "000000016000100D: ret"];
+    let report = engine(&[
+        ("romacs_vm::threaded::calls::invoke_full", full, 16),
+        ("romacs_vm::threaded::calls::resolve_entry", resolve, 32),
+    ]).expect("bounded: the edge back is taken once");
+    assert_eq!(report.floored, vec!["calls::resolve_entry -> calls::invoke_full (once)".to_owned()]);
+    assert_eq!((report.crossing, report.per_tick), (64, 64), "16 to reach resolve_entry, 32 on the edge, 16 after it");
+    let e = engine(&[
+        ("romacs_vm::threaded::calls::invoke_full", full, 16),
+        ("romacs_vm::threaded::calls::resolve_other", resolve, 32),
+    ]).unwrap_err();
+    assert!(e.contains("unmetered"), "{e}");
 }
 
 /// Refused: a dispatching function that calls itself keeps a frame each time.
