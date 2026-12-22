@@ -72,7 +72,8 @@ fn enter_closure_frame(en: &mut Engine<'_>, pc: Pc<'_>, new: *mut Value, functio
     debug_assert!(en.vm.mutator_rest.frames.last().is_some_and(|frame| !frame.floor().is_some_and(|(_, derived)| derived) || frame.call().is_some()
         || frame.pc == (&raw const K_CODE[1]) as usize),
         "a derived frame's call instruction decodes (`Frame::call`), or is an `eval' request's");
-    en.budget -= 1;
+    // Windows ticks at the entry itself (`lend::metered`), where it checks.
+    if cfg!(not(windows)) { en.budget -= 1; }
 }
 /// The slow call path's mark when it does not need `trace_call`.
 fn slow_derived_mark(en: &mut Engine<'_>) -> Option<usize> {
