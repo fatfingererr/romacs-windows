@@ -550,8 +550,10 @@ fn leads_to_stop(code: &Code, at: usize, polls: &BTreeSet<u64>) -> bool {
 /// decrement of the engine's budget, in place (`dec`, `sub $K`, `add $-K`)
 /// or by a register loaded from it, lowered and stored back. The engine is
 /// the first argument (`%rcx`) and the registers it is copied to.
-fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
+fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>, image: Option<&Image>) -> BTreeSet<usize> {
     let index: BTreeMap<u64, usize> = code.iter().enumerate().map(|(i, (a, _))| (*a, i)).collect();
+    let switch = |at: usize| { let (op, args) = parts(&code[at].1); op == "jmp" && args.starts_with('*') && switch_jump(code, at) };
+    let bases = table_bases(code, &switch);
     let field = |op: &str, engine: &BTreeSet<String>| -> bool {
         let Some((disp, base)) = op.split_once("(%") else { return false };
         let Some(base) = base.strip_suffix(')') else { return false };
@@ -560,8 +562,7 @@ fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
     // Per instruction: (registers holding the engine, holding the budget, holding the budget lowered).
     type State = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
     let mut entry: Vec<Option<State>> = vec![None; code.len()];
-    let mut spent = BTreeSet::new();
-    if code.is_empty() { return spent; }
+    if code.is_empty() { return BTreeSet::new(); }
     entry[0] = Some(([String::from("%rcx")].into_iter().collect(), BTreeSet::new(), BTreeSet::new()));
     let mut work: VecDeque<usize> = [0].into_iter().collect();
     while let Some(at) = work.pop_front() {
@@ -569,9 +570,6 @@ fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
         let (op, args) = parts(&code[at].1);
         let (src, dst) = args.rsplit_once(',').map_or(("", args), |(s, d)| (s, d));
         let dst_reg = register(dst);
-        let lowered = lowers(op, src) && field(dst, &eng);
-        let stored = op == "mov" && field(dst, &eng) && less.contains(&register(src));
-        if (lowered && checked(code, at, &BTreeSet::new(), true, (budget, polls))) || (stored && stored_checked(code, at, &register(src), &held, (budget, polls))) { spent.insert(at); }
         if op == "call" {
             for r in super::CALL_CLOBBERED { eng.remove(*r); held.remove(*r); less.remove(*r); }
         } else if op == "mov" && eng.contains(&register(src)) {
@@ -599,8 +597,9 @@ fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
             less.remove(&dst_reg);
         }
         let state = (eng, held, less);
-        // A switch may go to any instruction: what holds after it holds there too.
-        let nexts = if op == "jmp" && args.starts_with('*') && switch_jump(code, at) { (0..code.len()).collect() } else { successors(code, &index, at) };
+        // A switch goes to its table's cases, or, its table unread, to any
+        // instruction: what holds after it holds there too.
+        let nexts = if switch(at) { switch_cases(code, &index, at, image, &bases).unwrap_or_else(|| (0..code.len()).collect()) } else { successors(code, &index, at) };
         for next in nexts {
             let merged = match &entry[next] {
                 None => Some(state.clone()),
@@ -616,7 +615,15 @@ fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
             }
         }
     }
-    spent
+    // The ticks, read from the states the walk settled on: the state an
+    // instruction is first reached with may hold more than every path does.
+    (0..code.len()).filter(|&at| entry[at].as_ref().is_some_and(|(eng, held, less)| {
+        let (op, args) = parts(&code[at].1);
+        let (src, dst) = args.rsplit_once(',').map_or(("", args), |(s, d)| (s, d));
+        let lowered = lowers(op, src) && field(dst, eng);
+        let stored = op == "mov" && field(dst, eng) && less.contains(&register(src));
+        (lowered && checked(code, at, &BTreeSet::new(), true, (budget, polls))) || (stored && stored_checked(code, at, &register(src), held, (budget, polls)))
+    })).collect()
 }
 
 /// What a reading of a program establishes, or why it fails.
@@ -696,7 +703,7 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     // that keeps bytes is unmetered; otherwise the most kept is the longest
     // path, read over the strongly connected components.
     let polls: BTreeSet<u64> = functions.iter().filter(|(n, _, _, _)| n.starts_with("poll::")).map(|(_, a, _, _)| *a).collect();
-    let tick_sets: Vec<BTreeSet<usize>> = functions.iter().map(|(_, _, c, _)| ticks(c, layout.budget, &polls)).collect();
+    let tick_sets: Vec<BTreeSet<usize>> = functions.iter().map(|(_, _, c, _)| ticks(c, layout.budget, &polls, image)).collect();
     let spends: Vec<bool> = functions.iter().zip(&tick_sets).map(|((_, _, c, _), t)| always_ticks(c, t)).collect();
     let indices: Vec<BTreeMap<u64, usize>> = functions.iter().map(|(_, _, c, _)| c.iter().enumerate().map(|(i, (a, _))| (*a, i)).collect()).collect();
     let calls: Vec<BTreeSet<usize>> = functions.iter().map(|(_, _, c, _)| c.iter().filter_map(|(_, l)| {
@@ -825,9 +832,8 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
     // each may hold along each path (absent: any), so that a switch goes
     // only to the cases those values pick.
     let tracked: BTreeSet<String> = (0..code.len()).filter(|&at| switch(at)).filter_map(|at| switch_table(code, at)).map(|(_, r)| r).collect();
-    // The function's tables lie one after another: none runs past the next.
-    let bases: BTreeSet<u64> = (0..code.len()).filter(|&at| switch(at)).filter_map(|at| switch_table(code, at)).map(|(t, _)| t).collect();
-    let room = |table: u64| bases.range(table + 1..).next().map_or(LIMIT, |next| (next - table) / 4);
+    let bases = table_bases(code, &switch);
+    let room = |table: u64| room(&bases, table);
     type Known = BTreeMap<String, Values>;
     let key = |known: &Known| -> Vec<(String, bool, Vec<u64>)> { known.iter().map(|(r, (k, v))| (r.clone(), *k, v.iter().copied().collect())).collect() };
     let mut seen: BTreeSet<(usize, bool, Vec<(String, bool, Vec<u64>)>)> = BTreeSet::new();
@@ -932,6 +938,26 @@ fn refine(code: &Code, at: usize, r: &str, (known, set): Values, taken: bool) ->
 
 /// The table of the switch whose jump is at AT of CODE, and the register
 /// that indexes it: `lea TABLE(%rip),%B`, then `movsxd (%B,%I,4),…`.
+/// The tables of CODE's switches (SWITCH), by address: they lie one after
+/// another, none running past the next (`room`).
+fn table_bases(code: &Code, switch: impl Fn(usize) -> bool) -> BTreeSet<u64> {
+    (0..code.len()).filter(|&at| switch(at)).filter_map(|at| switch_table(code, at)).map(|(t, _)| t).collect()
+}
+
+/// The entries a table at TABLE may have: to the next of BASES, else `LIMIT`.
+fn room(bases: &BTreeSet<u64>, table: u64) -> u64 {
+    bases.range(table + 1..).next().map_or(LIMIT, |next| (next - table) / 4)
+}
+
+/// The instructions the switch at AT of CODE goes to by its table in IMAGE,
+/// every entry read (to the function's next table of BASES); None when the
+/// table cannot be read, or an entry is no instruction of CODE.
+fn switch_cases(code: &Code, index: &BTreeMap<u64, usize>, at: usize, image: Option<&Image>, bases: &BTreeSet<u64>) -> Option<Vec<usize>> {
+    let (table, _) = switch_table(code, at)?;
+    let targets = image?.cases(table, room(bases, table), None, (code[0].0, code[code.len() - 1].0))?;
+    targets.iter().map(|(_, t)| index.get(t).copied()).collect()
+}
+
 fn switch_table(code: &Code, at: usize) -> Option<(u64, String)> {
     let near = at.saturating_sub(12);
     let jump = register(parts(&code[at].1).1.strip_prefix('*')?);
@@ -1186,23 +1212,23 @@ fn a_kept_frame_with_a_tick_is_bounded() {
 fn a_tick_loaded_lowered_stored_and_tested_is_read() {
     let code: Code = vec![(0, "mov 0x488(%rcx),%rax".into()), (4, "dec %rax".into()), (7, "mov %rax,0x488(%rcx)".into()), (0xb, "test %rax,%rax".into()), (0xe, "js 10".into()), (0x10, "ret".into())];
     let none = BTreeSet::new();
-    assert_eq!(ticks(&code, 0x488, &none), [2].into_iter().collect());
+    assert_eq!(ticks(&code, 0x488, &none, None), [2].into_iter().collect());
     let flagged: Code = vec![(0, "mov 0x488(%rcx),%rax".into()), (4, "dec %rax".into()), (7, "mov %rax,0x488(%rcx)".into()), (0xb, "js d".into()), (0xd, "ret".into())];
-    assert_eq!(ticks(&flagged, 0x488, &none), [2].into_iter().collect(), "the flags of the lowering itself");
+    assert_eq!(ticks(&flagged, 0x488, &none, None), [2].into_iter().collect(), "the flags of the lowering itself");
     let old: Code = vec![(0, "mov 0x488(%rcx),%rax".into()), (4, "lea -0x1(%rax),%rdx".into()), (8, "mov %rdx,0x488(%rcx)".into()), (0xc, "test %rax,%rax".into()), (0xf, "jle 11".into()), (0x11, "ret".into())];
-    assert_eq!(ticks(&old, 0x488, &none), [2].into_iter().collect(), "the old value tested");
+    assert_eq!(ticks(&old, 0x488, &none, None), [2].into_iter().collect(), "the old value tested");
     let unchecked: Code = vec![(0, "mov 0x488(%rcx),%rax".into()), (4, "dec %rax".into()), (7, "mov %rax,0x488(%rcx)".into()), (0xb, "xor %eax,%eax".into()), (0xd, "js 20".into()), (0xf, "ret".into())];
-    assert!(ticks(&unchecked, 0x488, &none).is_empty(), "flags another instruction set");
+    assert!(ticks(&unchecked, 0x488, &none, None).is_empty(), "flags another instruction set");
     let nowhere: Code = vec![(0, "dec 0x488(%rcx)".into()), (7, "js 9".into()), (9, "jmp *0x20(%r8)".into())];
-    assert!(ticks(&nowhere, 0x488, &none).is_empty(), "a branch that leads to no poll and no return");
+    assert!(ticks(&nowhere, 0x488, &none, None).is_empty(), "a branch that leads to no poll and no return");
     let other: Code = vec![(0, "mov 0x488(%rdx),%rax".into()), (4, "dec %rax".into()), (7, "mov %rax,0x488(%rdx)".into()), (0xb, "test %rax,%rax".into()), (0xe, "js 20".into())];
-    assert!(ticks(&other, 0x488, &none).is_empty(), "a field at the offset of another struct is no tick");
+    assert!(ticks(&other, 0x488, &none, None).is_empty(), "a field at the offset of another struct is no tick");
     // Two ticks merged, as an optimized build wrote a closure's entry: an
     // unchecked `lea -0x1` stored, then `add $-2` stored and tested.
     let merged: Code = vec![(0, "mov %rcx,%rsi".into()), (3, "mov 0x488(%rsi),%rax".into()), (0xa, "lea -0x1(%rax),%rcx".into()), (0xe, "mov %rcx,0x488(%rsi)".into()), (0x15, "add $0xfffffffffffffffe,%rax".into()), (0x19, "mov %rax,0x488(%rsi)".into()), (0x20, "js 22".into()), (0x22, "ret".into())];
-    assert_eq!(ticks(&merged, 0x488, &none), [5].into_iter().collect(), "a decrement by two, checked, is a tick");
+    assert_eq!(ticks(&merged, 0x488, &none, None), [5].into_iter().collect(), "a decrement by two, checked, is a tick");
     let up: Code = vec![(0, "mov 0x488(%rcx),%rax".into()), (4, "add $0x2,%rax".into()), (8, "mov %rax,0x488(%rcx)".into()), (0xc, "js e".into()), (0xe, "ret".into())];
-    assert!(ticks(&up, 0x488, &none).is_empty(), "a raise is no tick");
+    assert!(ticks(&up, 0x488, &none, None).is_empty(), "a raise is no tick");
 }
 
 /// Refused: a decrement nothing checks (as the port's first native-call
@@ -1342,7 +1368,7 @@ fn a_switch_goes_only_to_the_cases_its_index_picks() {
     ];
     let index: BTreeMap<u64, usize> = code.iter().enumerate().map(|(i, (a, _))| (*a, i)).collect();
     let none = BTreeSet::new();
-    let ticks = ticks(&code, 0x488, &none);
+    let ticks = ticks(&code, 0x488, &none, None);
     assert_eq!(ticks, [2].into_iter().collect(), "the decrement, checked, leading to a return");
     let switch = |at: usize| at == 7;
     let (pre, post) = phases(&code, &index, &ticks, |_| false, switch, Some(&image));
@@ -1351,6 +1377,35 @@ fn a_switch_goes_only_to_the_cases_its_index_picks() {
     let (pre, _) = phases(&code, &index, &ticks, |_| false, switch, None);
     assert!(pre[8], "without the table, every instruction may follow the switch");
     assert_eq!(image.cases(0x200, 1, None, (0, 0x60)), Some(vec![(0, 0x40)]), "a table ends where the next begins");
+}
+
+/// The engine kept in a stack slot across a path a switch is on: the switch
+/// goes only to its table's cases, so what it holds does not reach the
+/// reload on the other path, and the tick after the reload is read; with
+/// the table unread the switch may go anywhere and the tick is not.
+#[test]
+fn a_switch_does_not_reach_what_its_table_does_not_name() {
+    let mut bytes = vec![0u8; 0x400];
+    bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    bytes[0x80 + 6..0x80 + 8].copy_from_slice(&1u16.to_le_bytes());
+    let section = 0x80 + 24;
+    for (o, v) in [(8, 0x300u32), (12, 0), (16, 0x300), (20, 0)] { bytes[section + o..section + o + 4].copy_from_slice(&v.to_le_bytes()); }
+    bytes[0x200..0x204].copy_from_slice(&i32::try_from(0x50i64 - 0x200).unwrap().to_le_bytes());
+    let path = std::env::temp_dir().join(format!("romacs-dispatch-spill-{}.exe", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let image = Image::read(&path.display().to_string(), 0);
+    let _ = std::fs::remove_file(&path);
+    let image = image.unwrap();
+    let code: Code = vec![
+        (0x0, "test %rdx,%rdx".into()), (0x3, "jne 30".into()),
+        (0x5, "mov %rcx,0x50(%rsp)".into()), (0xa, "mov %rdx,%rcx".into()),
+        (0x10, "mov 0x50(%rsp),%rcx".into()), (0x15, "dec 0x488(%rcx)".into()), (0x1c, "js 60".into()), (0x1e, "ret".into()),
+        (0x30, "lea 0x200(%rip),%r9".into()), (0x37, "movsxd (%r9,%rax,4),%rax".into()), (0x3b, "add %r9,%rax".into()), (0x3e, "jmp *%rax".into()),
+        (0x50, "ret".into()), (0x60, "ret".into()),
+    ];
+    let none = BTreeSet::new();
+    assert_eq!(ticks(&code, 0x488, &none, Some(&image)), [5].into_iter().collect(), "the reload gives the engine back");
+    assert!(ticks(&code, 0x488, &none, None).is_empty(), "a switch read as going anywhere meets the reload with no engine");
 }
 
 /// Two tables of one function, one after the other, each switched on with
