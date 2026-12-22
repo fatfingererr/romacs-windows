@@ -55,8 +55,9 @@ pub(super) const POLL_TICKS: i64 = if cfg!(windows) { 128 } else { 10_000 };
 /// `Return` instruction itself, whose handler is `t_return`) with every kept
 /// frame given back, as `after_poll` does. It polls nothing: a quit is still
 /// taken where the budget's own ticks poll; `Poll` goes to the poll. `Enter`
-/// comes back as `At` its entry, found once. Err: what the engine returns to
-/// the driver.
+/// is a tick too, its entry found once, and polls there once the budget is
+/// spent, as upstream's `Enter` does: it comes back as `At` its entry, or
+/// `Poll`. Err: what the engine returns to the driver.
 #[cfg(windows)]
 #[inline(always)]
 #[expect(clippy::inline_always, reason = "inside `dispatch_hot`, whose dispatch is a jump")]
@@ -67,10 +68,12 @@ pub(super) fn metered<'x>(e: &mut Engine<'_>, hot: super::Hot<'x>) -> std::resul
         Hot::After(pc) => (pc.get().wrapping_add(1), hot),
         // The entry of the running function's lowered code, as `dispatch_hot`'s
         // `Enter` validates it: an instruction of the running engine's code (`Pc::new`).
-        Hot::Enter => match e.code.get(e.function).filter(|c| !c.is_none()) {
-            Some(code) => (code.entry(), Hot::At(Pc(code.entry(), PhantomData))),
-            None => return Err(fail(e, "unlowered function entry")),
-        },
+        Hot::Enter => {
+            let Some(code) = e.code.get(e.function).filter(|c| !c.is_none()) else { return Err(fail(e, "unlowered function entry")) };
+            let entry = Pc(code.entry(), PhantomData);
+            e.budget -= 1;
+            return Ok(if e.budget < 0 { Hot::Poll(entry) } else { Hot::At(entry) });
+        }
         Hot::Poll(_) | Hot::PollAfter(_) => return Ok(hot),
     };
     e.budget -= 1;
