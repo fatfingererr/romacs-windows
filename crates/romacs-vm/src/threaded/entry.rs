@@ -201,13 +201,21 @@ fn execute_args_as(vm: &mut Vm, function: usize, args: &[Value], once: bool) -> 
 pub(crate) fn resume_parked(vm: &mut Vm, parked: Box<ParkedEngine>, woke: std::result::Result<Vec<i16>, i32>) -> Result<Value> {
     execute_entry(vm, Entry::Resume(parked, woke), false)
 }
+/// The native stack an engine is run with on the stack it is entered on, and
+/// on a fresh segment otherwise (`execute_entry`): its floor is
+/// `NATIVE_STACK_HEADROOM` above the end, so it has the rest above the floor.
+/// More on Windows, whose optimized dispatch keeps frames a poll gives back:
+/// the Windows dispatch reading's bound must fit in what is left above the
+/// floor (`dispatch_windows_tests.rs`); 512 KiB is the red zone a nested run
+/// and the reader grow at already.
+pub(super) const ENTRY_ROOM: usize = if cfg!(windows) { 512 * 1024 } else { 256 * 1024 };
 fn execute_entry(vm: &mut Vm, entry: Entry<'_>, once: bool) -> Result<Value> {
     // Native reentry (eval/load/macro expansion) shares the Lisp budget, but
     // receives another native stack segment before Rust can exhaust it: as
     // `stacker::maybe_grow`, with the room read once, the engine's native
     // floor taken from it. On a new segment the engine reads its own.
     match stacker::remaining_stack() {
-        Some(room) if room >= 256 * 1024 => execute_args_on(vm, entry, eval_depth::native_stack_floor_from(room), once),
+        Some(room) if room >= ENTRY_ROOM => execute_args_on(vm, entry, eval_depth::native_stack_floor_from(room), once),
         _ => stacker::grow(2 * 1024 * 1024, || execute_args_on(vm, entry, eval_depth::native_stack_floor(), once)),
     }
 }

@@ -39,10 +39,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
-/// The room an engine has above its native floor: `execute_entry` runs one
-/// with at least this much left, on a fresh segment otherwise.
-const ENTRY_ROOM: u64 = 256 * 1024;
-
 /// What the reading needs of the build: the handler slots' offsets in an
 /// instruction, the budget's in the engine, the ticks between polls, and the
 /// room kept frames may take (the entry's room less the floor's headroom).
@@ -58,12 +54,13 @@ fn layout() -> Layout {
     let size = std::mem::size_of::<super::Inst>() as u64;
     let handler = std::mem::offset_of!(super::Inst, handler) as u64;
     let floor = crate::eval_depth::NATIVE_STACK_HEADROOM as u64;
-    assert!(include_str!("entry.rs").contains("room >= 256 * 1024"), "execute_entry's room changed: ENTRY_ROOM must follow it");
     Layout {
         slots: [handler, handler + size],
         budget: std::mem::offset_of!(super::super::Engine<'static>, budget) as u64,
         poll_ticks: u64::try_from(super::super::lend::POLL_TICKS).expect("a positive tick count"),
-        room: ENTRY_ROOM - floor,
+        // The room an engine has above its native floor: `execute_entry` runs
+        // one with at least `ENTRY_ROOM` left, on a fresh segment otherwise.
+        room: super::super::entry::ENTRY_ROOM as u64 - floor,
     }
 }
 
