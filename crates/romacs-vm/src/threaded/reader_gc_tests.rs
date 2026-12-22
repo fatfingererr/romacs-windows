@@ -200,7 +200,10 @@ fn a_held_collection_keeps_its_request_without_polling_at_every_return() {
     vm.eval_source("(progn (setq held-big (make-string 4000000 ?x)) (dotimes (_ 5000) (make-string 4 ?y)))").unwrap();
     let polls = POLLS.with(std::cell::Cell::get);
     assert!(vm.allocation.poll_requested(), "the request waits for the hold");
-    assert!(polls < 50, "{polls} polls over 5000 native returns under a hold");
+    // A poll every `POLL_TICKS` ticks, an iteration two (its back edge and, on
+    // Windows, the native call's continuation): far from one a return.
+    let bound = usize::try_from(2 * 5000 / super::lend::POLL_TICKS + 10).map_or(50, |b| b.max(50));
+    assert!(polls < bound, "{polls} polls over 5000 native returns under a hold");
     vm.mutator.gc_holds -= 1;
     let before = vm.heap_stats().collections;
     vm.eval_source("(dotimes (_ 3) (make-string 4 ?y))").unwrap();

@@ -366,11 +366,16 @@ fn continue_at(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         Continue::Stop => return Value::UNBOUND,
         other => return continue_lent(e, other),
     };
+    // Dropped here, not after the call: Windows's optimizer did not always
+    // see that the drop was nothing, and kept the frame for it.
+    drop(to);
     dispatch_hot(e, hot)
 }
 /// Dispatch a plain continuation target in the current frame.
 #[inline]
 fn dispatch_hot(mut e: Eng<'_, '_>, hot: Hot<'_>) -> Value {
+    #[cfg(windows)]
+    let hot = match lend::metered(&mut e, hot) { Ok(hot) => hot, Err(value) => return value };
     let r = e.regs;
     // UNSAFE(dispatching a validated Pc or lowered entry in the current frame, the threaded calling convention)
     // SAFETY: a `Pc` names an instruction of this engine's code (`Pc::new`),

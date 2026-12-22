@@ -39,17 +39,44 @@ unsafe impl Plain for Primitive {}
 
 /// The calls and back edges a run makes between two polls. Fewer on
 /// Windows, where a poll also gives native stack back (`after_poll`) and a
-/// native call counts too (`native_tick`): some 170 bytes each, which
-/// together stay within the headroom an activation leaves
-/// (`NATIVE_STACK_HEADROOM`). What can go over is a single pass of straight
-/// code, which makes its calls before its tick.
-pub(super) const POLL_TICKS: i64 = if cfg!(windows) { 512 } else { 10_000 };
+/// continuation dispatched in place counts too (`metered`), so that the
+/// frames kept between two polls stay within the headroom an activation
+/// leaves (`NATIVE_STACK_HEADROOM`): a Lisp call there can keep some 500 to
+/// 700 bytes of native frames before its tick, so 128 ticks, not 512. The
+/// Windows dispatch reading (`dispatch_windows_tests.rs`) checks that bound
+/// on the program built.
+pub(super) const POLL_TICKS: i64 = if cfg!(windows) { 128 } else { 10_000 };
 
-/// A call of native code, which polls nothing itself, counted towards the
-/// next poll on Windows, for the frame it may keep (`after_poll`).
-#[inline]
-pub(super) fn native_tick(e: &mut Engine<'_>) {
-    if cfg!(windows) { e.budget -= 1; }
+/// On Windows, a continuation dispatched in place (after a lend, a native
+/// call, a leaf, entering a function or returning) may keep its caller's
+/// frame, as Windows passes four arguments in registers: each spends a tick
+/// of the budget, checked, and once it is spent, returns to the driver,
+/// which resumes at HOT's instruction (a function's entry for `Enter`, the
+/// `Return` instruction itself, whose handler is `t_return`) with every kept
+/// frame given back, as `after_poll` does. It polls nothing: a quit is still
+/// taken where the budget's own ticks poll; `Poll` goes to the poll. `Enter`
+/// comes back as `At` its entry, found once. Err: what the engine returns to
+/// the driver.
+#[cfg(windows)]
+#[inline(always)]
+#[expect(clippy::inline_always, reason = "inside `dispatch_hot`, whose dispatch is a jump")]
+pub(super) fn metered<'x>(e: &mut Engine<'_>, hot: super::Hot<'x>) -> std::result::Result<super::Hot<'x>, Value> {
+    use super::Hot;
+    let (pc, go) = match hot {
+        Hot::At(pc) | Hot::Return(pc) => (pc.get(), hot),
+        Hot::After(pc) => (pc.get().wrapping_add(1), hot),
+        // The entry of the running function's lowered code, as `dispatch_hot`'s
+        // `Enter` validates it: an instruction of the running engine's code (`Pc::new`).
+        Hot::Enter => match e.code.get(e.function).filter(|c| !c.is_none()) {
+            Some(code) => (code.entry(), Hot::At(Pc(code.entry(), PhantomData))),
+            None => return Err(fail(e, "unlowered function entry")),
+        },
+        Hot::Poll(_) | Hot::PollAfter(_) => return Ok(hot),
+    };
+    e.budget -= 1;
+    if e.budget >= 0 { return Ok(go); }
+    e.resume = Some((e.regs, pc));
+    Err(Value::UNBOUND)
 }
 
 /// `polled`'s continuation. Windows passes four arguments in registers, not

@@ -218,7 +218,6 @@ fn debugged_exit<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, form)
 /// or, APPLY, the one its spread's callee keeps (`apply_mark`).
 #[inline(never)]
 pub(super) fn enter_native<const APPLY: bool>(e: &mut Engine<'_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) {
-    super::lend::native_tick(e);
     let mark = if let Some(mark) = e.native_mark.take() {
         mark
     } else {

@@ -160,7 +160,6 @@ fn leaf_target(e: &Engine<'_>, pc: Pc<'_>) -> Value {
 /// frame, keeping stack addresses out of dispatching callers.
 #[inline(never)]
 pub(super) fn invoke_leaf_body(en: &mut Engine<'_>, pc: Pc<'_>, leaf: prim::LeafBody, start: usize, argc: usize) -> Value {
-    lend::native_tick(en);
     let mut values = [Value::NIL; prim::LEAF_ARGUMENTS];
     values[..argc].copy_from_slice(en.regs_slice(start, argc));
     en.vm.mutator_rest.site_leaf = (pc.get() as usize, en.regs as usize);
@@ -236,7 +235,6 @@ pub(super) fn cached_primitive(
     // frame unless it fails, when it is recorded before its fault is
     // raised, as if it had been there all along.
     if desc.flags & crate::prim_call::NO_ACTIVATION != 0 && !watched(&e) {
-        lend::native_tick(&mut e);
         e.vm.mutator_rest.site_leaf = (pc.get() as usize, e.regs as usize);
         let value = measured_primitive_value(&mut e, p, base + start, argc, desc);
         e.vm.mutator_rest.site_leaf = (0, 0);
