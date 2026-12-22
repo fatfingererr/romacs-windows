@@ -445,11 +445,12 @@ const STOPS: &[(&str, &str)] = &[
 /// Functions that check the engine's native floor before they hand on, and
 /// why each may keep frames on a cycle: a cycle through one is bounded by the
 /// floor, which ends it in a recoverable error (`native_stack_failure`, as
-/// `depth_room` ends deep calls), not by the poll. Only for a path taken once
-/// for a costly event, never once an instruction; the reading requires that
-/// each still calls `native_stack_failure`.
+/// `depth_room` ends deep calls), not by the poll. Only for a path that
+/// cannot come round again without a costly event between; one crossing of
+/// its edge is counted in the bound, with what comes before and after it to
+/// the ticks. The reading requires that each still calls `native_stack_failure`.
 const FLOORED: &[(&str, &str)] = &[
-    ("slow_call::retry_call", "a call retried after its autoload loaded: Win64 hands it on to `invoke_full`'s five arguments by a call, which keeps the frame; each round loads a file"),
+    ("slow_call::retry_call", "a call retried after its autoload loaded, or a `(lambda ...)` list's after it compiled: Win64 hands it on to `invoke_full`'s five arguments by a call, which keeps the frame. A list's call then enters its closure, a tick; an autoloaded primitive can fail into another autoload with no tick between, each round loading a file"),
 ];
 
 
@@ -639,6 +640,8 @@ struct Report {
     /// The functions of `FLOORED` found, each checking the floor: the
     /// cycles through them are bounded by it, not by the poll.
     floored: Vec<String>,
+    /// The most kept on a path that crosses an edge into one of them once.
+    crossing: u64,
 }
 
 /// FUNCTIONS (name, address, code, frame) read under LAYOUT: what it
@@ -709,6 +712,8 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     let n = functions.len();
     let (any, reset) = (n, n + 1);
     let mut edges: Vec<(usize, usize, u64)> = Vec::new();
+    // The edges into FLOORED's functions, left out of the graph.
+    let mut cut: Vec<(usize, usize, u64)> = Vec::new();
     let mut recursion = 0u64;
     // The first dispatch each function reaches before a tick: where a cycle's witness leaves.
     let mut untick: BTreeMap<usize, u64> = BTreeMap::new();
@@ -747,6 +752,7 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
                 let bounded = (g == f && op == "call").then(|| BOUNDED_SELF_CALLS.iter().find(|(n, _, _)| *n == name.as_str()).map(|(_, times, _)| times * w)).flatten();
                 if let Some(bytes) = bounded { recursion = recursion.max(bytes); }
                 let unfollowed = bounded.is_some() || STOPS.iter().any(|(callee, _)| functions[g].0 == *callee) || floored.contains(&g);
+                if (op == "call" || op.starts_with('j')) && floored.contains(&g) { cut.extend(from.iter().map(|&u| (u, g, w))); }
                 if (op == "call" || op.starts_with('j')) && !unfollowed { to = Some((g, w)); }
             }
             if let Some((g, w)) = to { edges.extend(from.into_iter().map(|u| (u, g, w))); }
@@ -764,15 +770,28 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     for &(u, v, w) in &edges { out[u].push((v, w)); }
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); order.len()];
     for (u, &c) in component.iter().enumerate() { members[c].push(u); }
-    let mut value = vec![0u64; order.len()];
+    // The most kept on a path to each component; none starts in a FLOORED
+    // function, which only a cut edge reaches: its crossings are below.
+    let mut value: Vec<Option<u64>> = (0..order.len()).map(|c| (!members[c].iter().all(|u| floored.contains(u))).then_some(0)).collect();
     for &c in order.iter().rev() {
+        let Some(at) = value[c] else { continue };
         for &u in &members[c] {
             for &(v, w) in &out[u] {
-                if component[v] != c { value[component[v]] = value[component[v]].max(value[c] + w); }
+                if component[v] != c { value[component[v]] = Some(value[component[v]].map_or(at + w, |x| x.max(at + w))); }
             }
         }
     }
-    let per_tick = value.iter().copied().max().unwrap_or(0);
+    // The most kept from each component on: what follows a cut edge.
+    let mut after = vec![0u64; order.len()];
+    for &c in &order {
+        for &u in &members[c] {
+            for &(v, w) in &out[u] {
+                if component[v] != c { after[c] = after[c].max(w + after[component[v]]); }
+            }
+        }
+    }
+    let crossing = cut.iter().filter_map(|&(u, f, w)| value[component[u]].map(|before| before + w + after[component[f]])).max().unwrap_or(0);
+    let per_tick = value.iter().flatten().copied().max().unwrap_or(0).max(crossing);
     let running = functions.iter().filter(|(_, a, _, _)| dispatching.contains(a)).map(|(_, _, _, u)| u.bytes).max().unwrap_or(0);
     // The driver's chain below the room's measure (`entry::execute_args_on`
     // and the driver itself, each once a run), and a nested run's.
@@ -789,7 +808,7 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
         return Err(format!("indirect calls not known to reach native code alone (INDIRECT_NATIVE): {unknown:?}"));
     }
     let floored = floored.iter().map(|&i| functions[i].0.clone()).collect();
-    let report = Report { kept: kept.into_iter().map(|((a, b), f)| (a, b, f)).collect(), per_tick, running, driving, recursion, bound, room: layout.room, assumed: assumed.into_iter().collect(), floored };
+    let report = Report { kept: kept.into_iter().map(|((a, b), f)| (a, b, f)).collect(), per_tick, running, driving, recursion, bound, room: layout.room, assumed: assumed.into_iter().collect(), floored, crossing };
     if bound > layout.room { return Err(format!("{report:?}: the kept frames may exceed the room above the native floor")); }
     Ok(report)
 }
@@ -1087,7 +1106,7 @@ fn every_windows_dispatch_is_bounded() {
     println!("{binary}: {} engine functions; frames kept by calls (caller -> callee, bytes):", functions.len());
     for (a, b, f) in &report.kept { println!("  {a} -> {b}: {f}"); }
     println!("indirect calls taken as native code's (not dispatching): {}", report.assumed.join(", "));
-    println!("cycles bounded by the native floor, not the poll (FLOORED): {}", report.floored.join(", "));
+    println!("cycles bounded by the native floor, not the poll (FLOORED): {}; one crossing keeps at most {} bytes", report.floored.join(", "), report.crossing);
     println!("most kept between two checked ticks {} bytes; largest dispatching frame {}; driver {}; bounded self-calls {}; bound (POLL_TICKS + 1) x {} + {} + {} + {} = {} of {} bytes",
         report.per_tick, report.running, report.driving, report.recursion, report.per_tick, report.running, report.driving, report.recursion, report.bound, report.room);
 }
@@ -1215,8 +1234,8 @@ fn a_kept_frame_with_no_tick_is_refused() {
 }
 
 /// A cycle through a function that checks the native floor: bounded by the
-/// floor, the frames after it counted to the next tick; refused once the
-/// check is gone.
+/// floor, one crossing of its edge counted, with the frames before and after
+/// it to the ticks; refused once the check is gone.
 #[test]
 fn a_cycle_through_the_floor_is_bounded_by_it() {
     let leaf: &[&str] = &["0000000160000000: sub         rsp,58h", "0000000160000004: call        0000000160001000", "0000000160000009: add         rsp,58h", "000000016000000D: ret", "000000016000000E: jmp         qword ptr [r8+20h]"];
@@ -1238,7 +1257,7 @@ fn a_cycle_through_the_floor_is_bounded_by_it() {
         ("romacs_vm::threaded::unwind::native_stack_failure", failure, 8),
     ]).expect("bounded by the floor");
     assert_eq!(report.floored, vec!["slow_call::retry_call".to_owned()]);
-    assert_eq!(report.per_tick, 112, "the frames after the floor, to the next dispatch");
+    assert_eq!((report.crossing, report.per_tick), (200, 200), "the leaf's frame on the edge and the retry's after it");
     let unchecked: Vec<&str> = checked.iter().copied().filter(|l| !l.contains("jmp         0000000160002000")).collect();
     let e = engine(&[
         ("romacs_vm::threaded::primitives::leaf", leaf, 88),
@@ -1330,6 +1349,38 @@ fn a_switch_goes_only_to_the_cases_its_index_picks() {
     let (pre, _) = phases(&code, &index, &ticks, |_| false, switch, None);
     assert!(pre[8], "without the table, every instruction may follow the switch");
     assert_eq!(image.cases(0x200, 1, None, (0, 0x60)), Some(vec![(0, 0x40)]), "a table ends where the next begins");
+}
+
+/// Two tables of one function, one after the other, each switched on with
+/// its index unknown and no tick: the first is read only to the second, so
+/// its path does not reach the dispatch that the second's entry, read as the
+/// first's, would point to.
+#[test]
+fn a_table_is_read_only_to_the_next() {
+    let mut bytes = vec![0u8; 0x400];
+    bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    bytes[0x80 + 6..0x80 + 8].copy_from_slice(&1u16.to_le_bytes());
+    let section = 0x80 + 24;
+    for (o, v) in [(8, 0x300u32), (12, 0), (16, 0x300), (20, 0)] { bytes[section + o..section + o + 4].copy_from_slice(&v.to_le_bytes()); }
+    // The first's one case, 0x50; the second's, 0x44, or 0x40 read from the first.
+    for (at, target) in [(0x200usize, 0x50i64), (0x204, 0x40)] { bytes[at..at + 4].copy_from_slice(&i32::try_from(target - 0x200).unwrap().to_le_bytes()); }
+    let path = std::env::temp_dir().join(format!("romacs-dispatch-tables-{}.exe", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let image = Image::read(&path.display().to_string(), 0);
+    let _ = std::fs::remove_file(&path);
+    let image = image.unwrap();
+    let code: Code = vec![
+        (0x0, "test %rdx,%rdx".into()), (0x3, "jne 30".into()),
+        (0x5, "lea 0x200(%rip),%r9".into()), (0xc, "movsxd (%r9,%rax,4),%rax".into()), (0x10, "add %r9,%rax".into()), (0x13, "jmp *%rax".into()),
+        (0x30, "lea 0x204(%rip),%r10".into()), (0x37, "movsxd (%r10,%rcx,4),%rcx".into()), (0x3b, "add %r10,%rcx".into()), (0x3e, "jmp *%rcx".into()),
+        (0x40, "jmp *0x20(%r8)".into()), (0x44, "ret".into()), (0x50, "ret".into()),
+    ];
+    let index: BTreeMap<u64, usize> = code.iter().enumerate().map(|(i, (a, _))| (*a, i)).collect();
+    let switch = |at: usize| at == 5 || at == 9;
+    let (pre, _) = phases(&code, &index, &BTreeSet::new(), |_| false, switch, Some(&image));
+    assert!(!pre[10] && pre[11] && pre[12], "each table goes to its own case alone");
+    let (pre, _) = phases(&code, &index, &BTreeSet::new(), |_| false, switch, None);
+    assert!(pre[10], "without the tables, every instruction may follow a switch");
 }
 
 /// A handler that hands on by a jump through a pointer it loads (a kernel's
