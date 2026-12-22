@@ -473,7 +473,7 @@ fn always_ticks(code: &Code, ticks: &BTreeSet<usize>) -> bool {
 /// jump or return, a conditional branch reads flags that say what the
 /// budget now is: those of the lowering itself (FLAGS: a `dec` of the field
 /// or of a register), or of a `test`/`cmp` of the field or of a register
-/// holding the budget or the budget less one (HELD). A tick nothing checks
+/// holding the budget or the budget lowered (HELD). A tick nothing checks
 /// is no tick: the poll it should bring does not come.
 fn checked(code: &Code, at: usize, held: &BTreeSet<String>, flags: bool, (budget, polls): (u64, &BTreeSet<u64>)) -> bool {
     let field = format!("0x{budget:x}(%");
@@ -505,7 +505,7 @@ fn lowers(op: &str, src: &str) -> bool {
     op == "dec" || (op == "sub" && imm(src).is_some_and(|k| (1..1 << 31).contains(&k))) || (op == "add" && imm(src).is_some_and(|k| k >= 0xffff_ffff_8000_0000))
 }
 
-/// Whether the budget less one, stored from LOWER at AT of CODE, is checked:
+/// Whether the budget lowered (`lowers`), stored from LOWER at AT of CODE, is checked:
 /// from the instruction that lowered it, when that set the flags (`dec %rax`
 /// then the store, then `js`), else from the store; the budget's old value
 /// (HELD) may be what is tested.
@@ -557,7 +557,7 @@ fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
         let Some(base) = base.strip_suffix(')') else { return false };
         disp.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok()) == Some(budget) && engine.contains(&format!("%{base}"))
     };
-    // Per instruction: (registers holding the engine, holding the budget, holding the budget less one).
+    // Per instruction: (registers holding the engine, holding the budget, holding the budget lowered).
     type State = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
     let mut entry: Vec<Option<State>> = vec![None; code.len()];
     let mut spent = BTreeSet::new();
@@ -790,7 +790,9 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
             }
         }
     }
-    let crossing = cut.iter().filter_map(|&(u, f, w)| value[component[u]].map(|before| before + w + after[component[f]])).max().unwrap_or(0);
+    // A floored function whose way in the reading does not see is counted from itself.
+    let crossing = cut.iter().filter_map(|&(u, f, w)| value[component[u]].map(|before| before + w + after[component[f]]))
+        .chain(floored.iter().map(|&f| after[component[f]])).max().unwrap_or(0);
     let per_tick = value.iter().flatten().copied().max().unwrap_or(0).max(crossing);
     let running = functions.iter().filter(|(_, a, _, _)| dispatching.contains(a)).map(|(_, _, _, u)| u.bytes).max().unwrap_or(0);
     // The driver's chain below the room's measure (`entry::execute_args_on`
