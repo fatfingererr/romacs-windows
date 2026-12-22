@@ -772,6 +772,9 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
     // each may hold along each path (absent: any), so that a switch goes
     // only to the cases those values pick.
     let tracked: BTreeSet<String> = (0..code.len()).filter(|&at| switch(at)).filter_map(|at| switch_table(code, at)).map(|(_, r)| r).collect();
+    // The function's tables lie one after another: none runs past the next.
+    let bases: BTreeSet<u64> = (0..code.len()).filter(|&at| switch(at)).filter_map(|at| switch_table(code, at)).map(|(t, _)| t).collect();
+    let room = |table: u64| bases.range(table + 1..).next().map_or(LIMIT, |next| (next - table) / 4);
     type Known = BTreeMap<String, Values>;
     let key = |known: &Known| -> Vec<(String, bool, Vec<u64>)> { known.iter().map(|(r, (k, v))| (r.clone(), *k, v.iter().copied().collect())).collect() };
     let mut seen: BTreeSet<(usize, bool, Vec<(String, bool, Vec<u64>)>)> = BTreeSet::new();
@@ -782,7 +785,7 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
         let next = after || ticks.contains(&at) || spend(at);
         let (op, args) = parts(&code[at].1);
         if switch(at) {
-            let cases = switch_table(code, at).zip(image).and_then(|((table, r), image)| image.cases(table, known.get(&r), (code[0].0, code[code.len() - 1].0)).map(|targets| (r, targets)));
+            let cases = switch_table(code, at).zip(image).and_then(|((table, r), image)| image.cases(table, room(table), known.get(&r), (code[0].0, code[code.len() - 1].0)).map(|targets| (r, targets)));
             match cases {
                 // Each case is reached with its index the values that pick it.
                 Some((r, targets)) => {
@@ -931,11 +934,12 @@ impl Image {
     }
     /// The cases of the switch on TABLE (each entry the case's offset from
     /// it) that VALUES pick, or, with none known, every entry until one
-    /// leaves the function's RANGE; None when the table cannot be read.
-    fn cases(&self, table: u64, values: Option<&Values>, (start, end): (u64, u64)) -> Option<Vec<(u64, u64)>> {
+    /// leaves the function's RANGE or ROOM entries are read (where the
+    /// function's next table begins); None when the table cannot be read.
+    fn cases(&self, table: u64, room: u64, values: Option<&Values>, (start, end): (u64, u64)) -> Option<Vec<(u64, u64)>> {
         let target = |v: u64| self.i32_at(table + 4 * v).map(|d| table.wrapping_add_signed(i64::from(d))).filter(|t| (start..=end).contains(t));
         // The table's entries: those from the first that land in the function.
-        let len = u64::try_from((0..LIMIT).map_while(target).count()).unwrap_or(0);
+        let len = u64::try_from((0..room.min(LIMIT)).map_while(target).count()).unwrap_or(0);
         if len == 0 || len == LIMIT { return None; }
         let pick = |v: u64| match values { Some((true, set)) => set.contains(&v), Some((false, except)) => !except.contains(&v), None => true };
         Some((0..len).filter(|&v| pick(v)).filter_map(|v| target(v).map(|t| (v, t))).collect())
@@ -1246,6 +1250,7 @@ fn a_switch_goes_only_to_the_cases_its_index_picks() {
     assert!(pre[9], "the untick'd path goes to its own case");
     let (pre, _) = phases(&code, &index, &ticks, |_| false, switch, None);
     assert!(pre[8], "without the table, every instruction may follow the switch");
+    assert_eq!(image.cases(0x200, 1, None, (0, 0x60)), Some(vec![(0, 0x40)]), "a table ends where the next begins");
 }
 
 /// A handler that hands on by a jump through a pointer it loads (a kernel's
