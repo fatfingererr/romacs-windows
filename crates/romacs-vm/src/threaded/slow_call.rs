@@ -134,8 +134,11 @@ pub(super) fn raise_uncallable(e: &mut Engine<'_>, function: Value, target: Valu
 pub(super) fn retry_call(mut e: Eng<'_, '_>, retry: Box<(Pc<'_>, RootFrame, (usize, usize), bool)>) -> Value {
     let (pc, function, (start, argc), t2) = retry_target(&mut e, retry);
     // Win64 hands a retry on to five arguments by a call, which keeps this
-    // frame: the floor ends a chain of retries, as `depth_room` deep calls.
-    if cfg!(windows) && crate::eval_depth::stack_pointer() < e.native_floor {
+    // frame. A chain of retries (each after an autoload loaded) ends, as
+    // `depth_room` ends deep calls, where less than an engine entry's room is
+    // left above the floor (`execute_entry`: 256 KiB, the floor 128 KiB above
+    // the end), so what follows it until the next poll stays above the floor.
+    if cfg!(windows) && crate::eval_depth::stack_pointer() < e.native_floor.saturating_add(crate::eval_depth::NATIVE_STACK_HEADROOM) {
         return super::unwind::native_stack_failure(&mut e, "native stack exhausted during Lisp evaluation");
     }
     if t2 { t2_dispatch(e, pc, function, start, argc) } else { invoke_full(e, pc, function, start, argc) }
