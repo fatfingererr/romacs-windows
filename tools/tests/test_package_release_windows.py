@@ -1,5 +1,6 @@
 """package-release-windows: what is linked in, whose notices go with it, and what keeps a release from being made."""
 import contextlib
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -56,6 +57,12 @@ def pe(direct=(), delayed=(), wide=True, machine=0x8664, kind=0x22):
     sections = (struct.pack('<8sIIIIIIHHI', b'.text', 0x100, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0)
                 + struct.pack('<8sIIIIIIHHI', b'.idata', len(body), address, len(body), 0x400, 0, 0, 0, 0, 0))
     return (header + optional + sections).ljust(0x200, b'\0') + b'\xcc' * 0x200 + bytes(body)
+
+
+def verified(root):
+    """ROOT's romacs-vm-gui.exe stamped as a program whose dispatch was read and passed."""
+    data = (root / 'romacs-vm-gui.exe').read_bytes()
+    (root / tool.DISPATCH).write_text(f'sha256 {hashlib.sha256(data).hexdigest()}\nreport\n', encoding='utf-8')
 
 
 HYBRID = [('KERNEL32.dll', ['GetLastError']), ('api-ms-win-crt-runtime-l1-1-0.dll', ['_initterm', '_initterm_e']),
@@ -136,6 +143,7 @@ class Package(unittest.TestCase):
             root = Path(folder)
             for name in tool.PROGRAMS:
                 (root / name).write_bytes(pe(HYBRID, [('dwmapi.dll', ['DwmFlush'])]))
+            verified(root)
             report = tool.copy_programs(root / 'stage', root)
             self.assertEqual(sorted(path.name for path in (root / 'stage/bin').iterdir()), sorted(tool.PROGRAMS))
             self.assertTrue(all((root / 'stage/bin' / name).read_bytes() == (root / name).read_bytes() for name in tool.PROGRAMS))
@@ -171,6 +179,7 @@ class Package(unittest.TestCase):
                 root = Path(folder)
                 for name in tool.PROGRAMS:
                     (root / name).write_bytes(pe(imports, delayed) if name == 'romacs-mcp.exe' else pe(HYBRID))
+                verified(root)
                 with self.assertRaises(SystemExit) as refused:
                     tool.copy_programs(root / 'stage', root)
                 self.assertIn(f'romacs-mcp.exe: {said}', str(refused.exception))
@@ -189,6 +198,27 @@ class Package(unittest.TestCase):
         self.assertIn(f'romacs-agent-host.exe: not in {root}', said)
         self.assertIn('romacs-mcp.exe: made for machine 0x014c, not x86-64', said)
 
+    def test_a_program_whose_dispatch_was_not_verified_is_refused(self):
+        # tools/build-release-windows.ps1 writes the stamp only once the engine's machine code was read and passed.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in tool.PROGRAMS:
+                (root / name).write_bytes(pe(HYBRID))
+            for stamp, said in ((None, 'its dispatch was never verified'),
+                                ('sha256 ' + '0' * 64 + '\n', 'not the program whose dispatch was verified'),
+                                ('passed\n', 'does not begin with the program')):
+                with self.subTest(said=said):
+                    (root / tool.DISPATCH).unlink(missing_ok=True)
+                    if stamp is not None:
+                        (root / tool.DISPATCH).write_text(stamp, encoding='utf-8')
+                    with self.assertRaises(SystemExit) as refused:
+                        tool.copy_programs(root / 'stage', root)
+                    self.assertIn(f'romacs-vm-gui.exe: {"its dispatch was never verified" if stamp is None else ""}', str(refused.exception))
+                    self.assertIn(said, str(refused.exception))
+                    self.assertFalse((root / 'stage').exists())
+            verified(root)
+            self.assertEqual(len(tool.checked(root)[1]), 3 * len(tool.PROGRAMS))
+
     def test_what_is_no_whole_program_is_refused(self):
         for data in (b'', b'not a program', b'MZ' + b'\0' * 0x3e, pe(HYBRID)[:0x420], pe(HYBRID).replace(b'PE\0\0', b'NE\0\0', 1)):
             with self.subTest(data=data[:8]):
@@ -200,6 +230,7 @@ class Package(unittest.TestCase):
             root = Path(folder)
             for name in tool.PROGRAMS:
                 (root / name).write_bytes(pe(HYBRID))
+            verified(root)
             with contextlib.redirect_stdout(io.StringIO()) as said:
                 tool.main(['--check', str(root)])
             self.assertEqual(said.getvalue().count('hybrid C runtime'), len(tool.PROGRAMS))

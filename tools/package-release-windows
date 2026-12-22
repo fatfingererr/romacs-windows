@@ -43,6 +43,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 TARGET = 'x86_64-pc-windows-msvc'
 PROGRAMS = ('romacs-vm-gui.exe', 'romacs-agent-host.exe', 'romacs-mcp.exe')
+# What tools/build-release-windows.ps1 writes beside the programs once the
+# engine's dispatch was read from romacs-vm-gui.exe's machine code and passed
+# (crates/romacs-vm/src/threaded/dispatch_windows_tests.rs): `sha256 HEX'
+# first, then the reading's report.
+DISPATCH = 'dispatch-verified.txt'
 SHARED = ('lisp', 'etc', 'assets/fonts')
 # Explorer starts it in its own folder, where no file of the user's belongs: it
 # goes to theirs.  A later mode argument overrides --loadup.  With no argument
@@ -204,6 +209,21 @@ def contract(name, data):
             f'  delay-loaded: {", ".join(sorted(delayed)) or "none"}'], wrong
 
 
+def dispatch_verified(bin_dir, programs):
+    """Why romacs-vm-gui.exe in BIN_DIR is not a program whose dispatch was
+    verified, or None: DISPATCH must be there and name these very bytes."""
+    stamp = bin_dir / DISPATCH
+    if not stamp.is_file():
+        return f'romacs-vm-gui.exe: its dispatch was never verified: no {DISPATCH} (tools/build-release-windows.ps1 writes it)'
+    first = (stamp.read_text(encoding='utf-8').splitlines() or [''])[0].split()
+    if len(first) != 2 or first[0] != 'sha256':
+        return f'romacs-vm-gui.exe: {DISPATCH} does not begin with the program\'s SHA-256'
+    data = programs.get('romacs-vm-gui.exe')
+    if data is not None and hashlib.sha256(data).hexdigest() != first[1]:
+        return f'romacs-vm-gui.exe: not the program whose dispatch was verified ({DISPATCH} names other bytes)'
+    return None
+
+
 def checked(bin_dir):
     """The programs in BIN_DIR, each read once and held to the hybrid C
     runtime (`contract'): their bytes by name, and the lines that say what
@@ -217,8 +237,11 @@ def checked(bin_dir):
         lines, wrong = contract(name, programs[name])
         report += lines
         refused += [f'{name}: {why}' for why in wrong]
+    unverified = dispatch_verified(bin_dir, programs)
+    if unverified:
+        refused.append(unverified)
     if refused:
-        raise SystemExit('package-release-windows: refused, as not every program has the hybrid C runtime:\n  ' + '\n  '.join(refused))
+        raise SystemExit('package-release-windows: refused, as not every program has the hybrid C runtime and a verified dispatch:\n  ' + '\n  '.join(refused))
     return programs, report
 
 

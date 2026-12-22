@@ -756,7 +756,7 @@ macro_rules! handlers {
                 enter::<$kind, _>(e, r, pc, super::hot::$name)
             }
         )*
-        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(test, target_arch = "x86_64", any(target_os = "linux", windows)))]
         pub(super) const TYPED_HANDLERS: &[(&str, Handler)] = &[
             $((concat!("audited::", stringify!($name)), $name)),*
         ];

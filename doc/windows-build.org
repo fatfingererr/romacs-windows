@@ -58,6 +58,18 @@ cargo fetch --locked
 powershell -ExecutionPolicy Bypass -File tools\build-release-windows.ps1
 #+end_src
 
+Then the script reads the engine's dispatch from =romacs-vm-gui.exe='s
+machine code, with dumpbin and the PDB beside it (the test
+=threaded::dispatch_tests::windows::every_windows_dispatch_is_bounded=, in a
+test build of the engine, the layout it reads checked against the program;
+the release build keeps line tables in its PDB, so that every function is
+named): every frame a call keeps is metered by a
+tick, and what polls give back fits the room above the native floor. Only
+then does it write =dispatch-verified.txt= beside the programs, the
+program's SHA-256 first; =tools/package-release-windows= packages no
+program it does not name. A build with =-Cargo= runs no reading, so its
+programs are never packaged.
+
 The programs are in =target\x86_64-pc-windows-msvc\release=:
 =romacs-vm-gui.exe=, =romacs-agent-host.exe= and =romacs-mcp.exe=. The script built
 them from nothing in 43 minutes on 18 December 2026, with one job, on 16 GB

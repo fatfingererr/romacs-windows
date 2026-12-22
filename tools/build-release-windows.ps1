@@ -24,6 +24,15 @@ function Import-Msvc {
   cmd /c "`"$root\VC\Auxiliary\Build\vcvars64.bat`" >nul 2>nul && set" | % { if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
 }
 
+function Find-Dumpbin {
+  # MSVC's dumpbin, which reads the program's machine code with the PDB beside it.
+  $where="${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+  $root=& $where -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+  $tool=Get-ChildItem "$root\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -EA SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+  if (-not $tool) { throw 'no dumpbin.exe in the Build Tools: the dispatch of the program cannot be read' }
+  $tool.FullName
+}
+
 function Build-FreeType {
   # The C++ tools' environment for this step alone: Cargo's C parts find their compiler by themselves, as when the release was built.
   $before=@{}; Get-ChildItem env: | % { $before[$_.Name]=$_.Value }; Import-Msvc; cmd /c 'cl.exe 2>&1' | Select-Object -First 1
@@ -54,6 +63,8 @@ try {
   # cl.exe from PATH, where MSYS2's coreutils link comes: without it they ask vswhere for the Build Tools.
   $env:VCINSTALLDIR=$null
   $env:PKG_CONFIG="$Msys\ucrt64\bin\pkg-config.exe"; $env:PKG_CONFIG_PATH=$null; $env:PKG_CONFIG_LIBDIR="$freetype\lib\pkgconfig"; $env:JEMALLOC_OVERRIDE=$null; $env:CARGO_INCREMENTAL='0'
+  # Line tables in the PDB (not in the program): every function named, as the dispatch reading needs; the code is the same.
+  $env:CARGO_PROFILE_RELEASE_DEBUG='line-tables-only'
   if (& $env:PKG_CONFIG --modversion freetype2) { } else { throw 'pkg-config does not find the FreeType just made' }
   $home_=if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }; $rust=(& rustc --print sysroot).Trim()
   # target.TRIPLE.rustflags, which Cargo joins to .cargo/config.toml's; each flag a TOML string, so a path may have spaces.
@@ -69,6 +80,20 @@ try {
   # A +TOOLCHAIN word must stay first.
   $first=@($words | Select-Object -First 1 | ? { $_ -like '+*' }); $words=@($words | Select-Object -Skip $first.Count)
   & cargo @first --config $config @words; $code=$LASTEXITCODE
+  if (-not $code -and -not $Cargo) {
+    # The engine's dispatch, read from the program just built (crates/romacs-vm/src/threaded/dispatch_windows_tests.rs):
+    # its kept frames metered by ticks and within the room above the native floor. Only a release that passes gets
+    # dispatch-verified.txt, its program's SHA-256 first; tools/package-release-windows packages no other.
+    $exe="$Drive\target\$triple\release\romacs-vm-gui.exe"; $stamp="$Drive\target\$triple\release\dispatch-verified.txt"
+    Remove-Item -Force $stamp -EA SilentlyContinue; $env:ROMACS_DUMPBIN=Find-Dumpbin; $env:ROMACS_DISPATCH_BINARY=$exe
+    $hash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); $tree=(git rev-parse HEAD^{tree}) + $(if (git status --porcelain) { ' with changes' } else { '' })
+    # The reading's own build is a test build of the engine (its layout checked against the program read), under cmd so
+    # that cargo's progress on stderr is not taken for PowerShell's errors.
+    $test="cargo $($first -join ' ') --config `"$config`" test --locked --jobs $Jobs --target $triple -p romacs-vm --lib threaded::dispatch_tests::windows::every_windows_dispatch_is_bounded -- --exact --ignored --nocapture 2>&1"
+    $said=cmd /c $test | Out-String; $code=$LASTEXITCODE; $said
+    if (-not $code -and $said -match 'test result: ok\. 1 passed' -and $hash -eq (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()) { [IO.File]::WriteAllText($stamp, "sha256 $hash`ntree $tree`n$said") }
+    else { if (-not $code) { $code=1 }; 'the dispatch reading failed or did not run: no stamp written, so no package' }
+  }
 } finally { Set-Location $env:SystemDrive\; if ($mapped) { subst $Drive /d }; Pop-Location }
-if (-not $code -and $words[0] -eq 'build') { "programs: target\$triple\release; next: python tools/package-release-windows --check target/$triple/release, then NAME target/$triple/release OUT" }
+if (-not $code -and $words[0] -eq 'build' -and -not $Cargo) { "programs: target\$triple\release, their dispatch verified; next: python tools/package-release-windows --check target/$triple/release, then NAME target/$triple/release OUT" }
 exit $code

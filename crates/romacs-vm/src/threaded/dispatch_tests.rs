@@ -214,7 +214,11 @@ fn register(operand: &str) -> String {
 }
 
 /// The registers a call may leave changed (System V).
+#[cfg(not(windows))]
 const CALL_CLOBBERED: &[&str] = &["%rax", "%rcx", "%rdx", "%rsi", "%rdi", "%r8", "%r9", "%r10", "%r11"];
+/// The registers a Win64 call may leave changed.
+#[cfg(windows)]
+const CALL_CLOBBERED: &[&str] = &["%rax", "%rcx", "%rdx", "%r8", "%r9", "%r10", "%r11"];
 
 /// Whether an instruction OP leaves its last operand unwritten.
 fn reads_only(op: &str) -> bool {
@@ -504,7 +508,7 @@ fn read_engine(binary: &str) -> Reading {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a debug build dispatches through its trampoline, not by jumps")]
+#[cfg_attr(any(debug_assertions, windows), ignore = "a debug build dispatches through its trampoline, not by jumps; Windows reads its own program (windows::every_windows_dispatch_is_bounded)")]
 fn every_dispatch_is_a_jump() {
     // ROMACS_DISPATCH_BINARY reads another build's test binary instead (a
     // release one from a quick build); ROMACS_DISPATCH_PROFILE then names
@@ -551,3 +555,9 @@ fn every_dispatch_is_a_jump() {
         assert!(stale.is_empty(), "these breaks are gone in a {profile:?} build; take them out of ALLOWED (or mark them for the other profile): {stale:?}\nevery break in this binary:\n{report}");
     }
 }
+
+// Windows reads its own optimized program, with dumpbin, against its own
+// contract: a kept frame is metered by a tick and returned at a poll.
+#[cfg(all(test, windows))]
+#[path = "dispatch_windows_tests.rs"]
+mod windows;

@@ -458,5 +458,6 @@ mod request_tests;
 #[cfg(test)]
 mod world_epoch_tests;
 // The reading of machine code knows x86-64 alone.
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+// Windows reads its own program with dumpbin (`dispatch_windows_tests.rs`).
+#[cfg(all(test, target_arch = "x86_64", any(target_os = "linux", windows)))]
 mod dispatch_tests;
