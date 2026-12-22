@@ -321,7 +321,8 @@ impl Leaf<'_> {
 #[cfg(unix)] // file names as raw bytes
 #[cfg(test)]
 mod tests {
-    use super::{Leaf, OsStrExt, Value};
+    use super::{Leaf, Value};
+    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn boot_paths_keep_raw_bytes_and_input_order() -> crate::Result<()> {

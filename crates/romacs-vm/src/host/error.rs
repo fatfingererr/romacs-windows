@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn the_texts_are_glibcs() {
         for &(number, text) in TEXTS {
-            assert_eq!(error_text(number), text);
+            assert_eq!(crate::host::error_text(number), text);
         }
     }
 
