@@ -425,7 +425,15 @@ fn switch_jump(code: &Code, at: usize) -> bool {
 /// the import table, are taken as calls of native code that returns, and
 /// why. Any other function that makes one is refused: the call may reach a
 /// handler and keep its frame.
-const INDIRECT_NATIVE: &[(&str, &str)] = &[];
+const INDIRECT_NATIVE: &[(&str, &str)] = &[
+    ("cold::cold_lent", "the lend step of a watched bind or write (`bind_late_lent`, `unbind_late_lent`, `assign_lent`, `bind_lent`, `unbind_lent_at`, `write_late_lent`), chosen by the instruction and called by `orchestrate`: a step returns a `Continue` and cannot dispatch (romacs-brand's contract); `continue_at` dispatches after it"),
+    ("entry::<impl romacs_vm::Vm>::reader_trampoline", "`GetProcessHeap` and `HeapFree` through registers loaded from the import table: a dropped buffer given back"),
+    ("lend::<impl romacs_vm::threaded::Engine>::code_suspended", "the closure `Engine::suspended` runs with the engine suspended (a compile, `resolve_live`), through its vtable: native code, which enters Lisp only by a nested engine's own driver, and returns"),
+    ("lend::<impl romacs_vm::threaded::Engine>::resume_code", "`GetProcessHeap` and `HeapFree` through registers loaded from the import table"),
+    ("lend::restore_parked", "`GetProcessHeap` and `HeapFree` through registers loaded from the import table"),
+    ("primitives::primitive_value", "a primitive's own body, through its descriptor: native code with no engine to dispatch with, which enters Lisp only by a nested engine's own driver, and returns"),
+    ("program::Program::forget_code", "`GetProcessHeap` and `HeapFree` through registers loaded from the import table"),
+];
 
 /// Functions that call themselves a bounded number of times, by the source,
 /// and why: the self-call is not a cycle; its frame is added to the bound
