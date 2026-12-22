@@ -11,6 +11,10 @@ const RESERVE: &str = "lisp-eval-depth-reserve";
 // Reentry does not depend on it: execute_args/load/lazy compile grow a fresh
 // segment below a 256-512 KiB red zone before running.
 pub(super) const NATIVE_STACK_HEADROOM: usize = 128 * 1024;
+/// The length from which a body's optimizer passes are polled between
+/// (`Vm::optimize_polled`): a pass over a shorter one takes well under a
+/// millisecond.
+pub(crate) const POLLED_PASSES: usize = 1 << 16;
 #[inline(never)]
 pub(super) fn native_stack_room() -> bool {
     stacker::remaining_stack().is_some_and(|bytes| bytes >= NATIVE_STACK_HEADROOM)
@@ -207,6 +211,21 @@ impl Vm {
         let polled = self.native_poll_text();
         if polled.is_err() && QUITTABLE.get() { STOPPED.set(true); }
         polled
+    }
+
+    /// `ir::optimize`, polling after each pass that changed the body, each a
+    /// walk of the whole of it: a body of millions of operations takes a few,
+    /// some 100 ms each in an optimized build. For a body of `POLLED_PASSES`
+    /// operations or more; `optimize` then makes one pass more, finding
+    /// nothing, which a shorter body does not pay.
+    pub(crate) fn optimize_polled(&mut self, mut code: Vec<super::Op>, sites: &[Vec<usize>], regs: usize) -> Result<Vec<super::Op>> {
+        loop {
+            match crate::ir::optimize_pass(code, sites, regs) {
+                Ok(next) => code = next,
+                Err(done) => return Ok(done),
+            }
+            self.compile_poll_now()?;
+        }
     }
 
     /// `compile_poll` for a walk that only reads the VM (a datum's

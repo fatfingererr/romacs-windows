@@ -591,13 +591,22 @@ fn compact_ops(live: Vec<Option<Op>>, len: usize) -> Vec<Op> {
 /// Only dead pure stores disappear; calls/loads retain their errors and effects.
 pub(crate) fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
     loop {
-        let uses = count_op_uses(&code, sites, regs);
-        let Some(live) = forward_moves(&code, &uses) else {
-            return code;
-        };
-        let len = code.len();
-        code = compact_ops(live, len);
+        match optimize_pass(code, sites, regs) {
+            Ok(next) => code = next,
+            Err(done) => return done,
+        }
     }
+}
+
+/// One pass of `optimize`, a walk of the whole function: Ok, the code
+/// forwarded and compacted; Err, the code unchanged, as nothing forwards.
+pub(crate) fn optimize_pass(code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> std::result::Result<Vec<Op>, Vec<Op>> {
+    let uses = count_op_uses(&code, sites, regs);
+    let Some(live) = forward_moves(&code, &uses) else {
+        return Err(code);
+    };
+    let len = code.len();
+    Ok(compact_ops(live, len))
 }
 
 #[cfg(test)]

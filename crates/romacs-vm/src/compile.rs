@@ -140,6 +140,8 @@ impl Vm {
         let key = source.map(|source| {
             closure_key::of_source(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, &source)
         });
+        // A long body's optimizer passes, polled between (`optimize` then finds nothing left).
+        if b.code.len() >= crate::eval_depth::POLLED_PASSES { b.code = self.optimize_polled(std::mem::take(&mut b.code), &b.sites, b.next)?; }
         let id = self.request_code.install_compiled(&mut self.functions, Function {
             capture_mutations, environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next), regs: b.next,

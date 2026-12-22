@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 include!("support/eval_or_error.rs");
 
 /// How soon after the press a compile ends, in this test build: the polls
-/// come every 1,024 steps of the walk and of a datum's conversion, and once
-/// before the passes that finish a body (each a walk of the whole body, a
-/// fraction of a second here for a million operands, not polled). An
+/// come every 1,024 steps of the walk and of a datum's conversion, once
+/// before the passes that finish a body and between a long body's optimizer
+/// passes (each a walk of the whole body, a fraction of a second here for a
+/// million operands); its lowering at the first call is not polled. An
 /// optimized program's are some hundred times shorter.
 const BOUND: Duration = Duration::from_millis(500);
 
