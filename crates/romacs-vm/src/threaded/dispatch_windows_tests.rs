@@ -496,6 +496,14 @@ fn checked(code: &Code, at: usize, held: &BTreeSet<String>, flags: bool, (budget
     false
 }
 
+/// Whether OP, its source SRC, lowers its destination by a positive amount
+/// (`dec`, `sub $K`, `add $-K`): a checked decrement of the budget by K
+/// spends at least one tick, so it is one (two ticks merged are `add $-2`).
+fn lowers(op: &str, src: &str) -> bool {
+    let imm = |s: &str| s.strip_prefix("$0x").and_then(|h| u64::from_str_radix(h, 16).ok());
+    op == "dec" || (op == "sub" && imm(src).is_some_and(|k| (1..1 << 31).contains(&k))) || (op == "add" && imm(src).is_some_and(|k| k >= 0xffff_ffff_8000_0000))
+}
+
 /// Whether the budget less one, stored from LOWER at AT of CODE, is checked:
 /// from the instruction that lowered it, when that set the flags (`dec %rax`
 /// then the store, then `js`), else from the store; the budget's old value
@@ -503,7 +511,7 @@ fn checked(code: &Code, at: usize, held: &BTreeSet<String>, flags: bool, (budget
 fn stored_checked(code: &Code, at: usize, lower: &str, held: &BTreeSet<String>, budget: (u64, &BTreeSet<u64>)) -> bool {
     let regs: BTreeSet<String> = held.iter().cloned().chain([lower.to_owned()]).collect();
     let writer = (at.saturating_sub(8)..at).rev().find(|&i| parts(&code[i].1).1.rsplit_once(',').map_or_else(|| register(parts(&code[i].1).1) == lower, |(_, d)| register(d) == lower));
-    let lowering = writer.filter(|&i| { let (op, a) = parts(&code[i].1); op == "dec" || (op == "sub" && a.starts_with("$0x1,")) || (op == "add" && a.starts_with("$0xffffffffffffffff,")) });
+    let lowering = writer.filter(|&i| { let (op, a) = parts(&code[i].1); lowers(op, a.split_once(',').map_or("", |(src, _)| src)) });
     match lowering {
         Some(i) => checked(code, i, &regs, true, budget),
         None => checked(code, at, &regs, false, budget),
@@ -538,7 +546,7 @@ fn leads_to_stop(code: &Code, at: usize, polls: &BTreeSet<u64>) -> bool {
 }
 
 /// The instructions of CODE at which a checked tick is spent (`checked`): a
-/// decrement of the engine's budget, in place (`dec`, `sub $0x1`, `add $-1`)
+/// decrement of the engine's budget, in place (`dec`, `sub $K`, `add $-K`)
 /// or by a register loaded from it, lowered and stored back. The engine is
 /// the first argument (`%rcx`) and the registers it is copied to.
 fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
@@ -560,7 +568,7 @@ fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
         let (op, args) = parts(&code[at].1);
         let (src, dst) = args.rsplit_once(',').map_or(("", args), |(s, d)| (s, d));
         let dst_reg = register(dst);
-        let lowered = (op == "dec" || (op == "sub" && src == "$0x1") || (op == "add" && src == "$0xffffffffffffffff")) && field(dst, &eng);
+        let lowered = lowers(op, src) && field(dst, &eng);
         let stored = op == "mov" && field(dst, &eng) && less.contains(&register(src));
         if (lowered && checked(code, at, &BTreeSet::new(), true, (budget, polls))) || (stored && stored_checked(code, at, &register(src), &held, (budget, polls))) { spent.insert(at); }
         if op == "call" {
@@ -577,10 +585,10 @@ fn ticks(code: &Code, budget: u64, polls: &BTreeSet<u64>) -> BTreeSet<usize> {
             less.insert(dst_reg.clone());
             eng.remove(&dst_reg);
             held.remove(&dst_reg);
-        } else if (op == "dec" || (op == "sub" && src == "$0x1") || (op == "add" && src == "$0xffffffffffffffff")) && held.contains(&dst_reg) {
+        } else if lowers(op, src) && held.contains(&dst_reg) {
             held.remove(&dst_reg);
             less.insert(dst_reg);
-        } else if op == "lea" && src.starts_with("-0x1(%") && held.contains(&format!("%{}", src.trim_start_matches("-0x1(%").trim_end_matches(')'))) {
+        } else if op == "lea" && src.strip_prefix("-0x").and_then(|r| r.split_once("(%")).is_some_and(|(k, base)| u64::from_str_radix(k, 16).is_ok_and(|k| k >= 1) && held.contains(&format!("%{}", base.trim_end_matches(')')))) {
             less.insert(dst_reg.clone());
             eng.remove(&dst_reg);
             held.remove(&dst_reg);
@@ -1168,6 +1176,12 @@ fn a_tick_loaded_lowered_stored_and_tested_is_read() {
     assert!(ticks(&nowhere, 0x488, &none).is_empty(), "a branch that leads to no poll and no return");
     let other: Code = vec![(0, "mov 0x488(%rdx),%rax".into()), (4, "dec %rax".into()), (7, "mov %rax,0x488(%rdx)".into()), (0xb, "test %rax,%rax".into()), (0xe, "js 20".into())];
     assert!(ticks(&other, 0x488, &none).is_empty(), "a field at the offset of another struct is no tick");
+    // Two ticks merged, as an optimized build wrote a closure's entry: an
+    // unchecked `lea -0x1` stored, then `add $-2` stored and tested.
+    let merged: Code = vec![(0, "mov %rcx,%rsi".into()), (3, "mov 0x488(%rsi),%rax".into()), (0xa, "lea -0x1(%rax),%rcx".into()), (0xe, "mov %rcx,0x488(%rsi)".into()), (0x15, "add $0xfffffffffffffffe,%rax".into()), (0x19, "mov %rax,0x488(%rsi)".into()), (0x20, "js 22".into()), (0x22, "ret".into())];
+    assert_eq!(ticks(&merged, 0x488, &none), [5].into_iter().collect(), "a decrement by two, checked, is a tick");
+    let up: Code = vec![(0, "mov 0x488(%rcx),%rax".into()), (4, "add $0x2,%rax".into()), (8, "mov %rax,0x488(%rcx)".into()), (0xc, "js e".into()), (0xe, "ret".into())];
+    assert!(ticks(&up, 0x488, &none).is_empty(), "a raise is no tick");
 }
 
 /// Refused: a decrement nothing checks (as the port's first native-call
