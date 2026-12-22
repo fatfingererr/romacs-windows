@@ -467,6 +467,7 @@ const STOPS: &[(&str, &str)] = &[
 /// the ticks. The reading requires that each still calls `native_stack_failure`.
 const FLOORED: &[(&str, &str)] = &[
     ("slow_call::retry_call", "a call retried after its autoload loaded, or a `(lambda ...)` list's after it compiled: Win64 hands it on to `invoke_full`'s five arguments by a call, which keeps the frame. A list's call then enters its closure, a tick; an autoloaded primitive can fail into another autoload with no tick between, each round loading a file"),
+    ("apply::apply", "`apply` hands its spread on to `invoke_full`'s five arguments by a call, which keeps the frame; `apply` of `apply` comes back with no tick between, one level an argument of the call"),
 ];
 
 

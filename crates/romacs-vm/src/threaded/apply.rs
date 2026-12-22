@@ -15,6 +15,12 @@ use super::trace::enter_native;
 /// so the callee takes it as its arguments; nothing keeps a pointer into it
 /// past the call.
 pub(super) fn apply(mut e: Eng<'_, '_>, pc: Pc<'_>, start: usize, argc: usize) -> Value {
+    // Win64 hands the spread on to `invoke_full`'s five arguments by a call,
+    // which keeps this frame: the floor ends a chain of `apply` of `apply`,
+    // one level an argument, as `depth_room` ends deep calls.
+    if cfg!(windows) && crate::eval_depth::stack_pointer() < e.native_floor {
+        return super::unwind::native_stack_failure(&mut e, "native stack exhausted during Lisp evaluation");
+    }
     enter_native::<true>(&mut e, pc, Value::reference(Primitive::Apply as usize, 6), start, argc);
     let base = e.frame_base();
     let at = base + e.vm.functions[e.function].regs.max(1);
