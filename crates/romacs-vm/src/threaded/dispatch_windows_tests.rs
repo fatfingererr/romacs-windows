@@ -17,7 +17,9 @@
 //!    included: each keeps its caller's frame, sized from the unwind table;
 //! 3. no cycle that keeps frames and passes no checked tick (a decrement of
 //!    the engine's `budget` whose value a conditional branch reads before the
-//!    next call or jump); a decrement nothing checks counts for nothing;
+//!    next call or jump); a decrement nothing checks counts for nothing; a
+//!    cycle through a function of `FLOORED`, each of which must still reach
+//!    `native_stack_failure`, is the native floor's to end, not the poll's;
 //! 4. the poll entry resets the budget to `POLL_TICKS` and can return;
 //! 5. (`POLL_TICKS` + 1) x the most kept between two checked ticks, with the
 //!    largest dispatching frame and the driver's, fits the room an engine is
@@ -440,6 +442,16 @@ const STOPS: &[(&str, &str)] = &[
     ("poll::poll_resume", "the poll: it resets the budget and returns to the driver, which resumes the instruction"),
 ];
 
+/// Functions that check the engine's native floor before they hand on, and
+/// why each may keep frames on a cycle: a cycle through one is bounded by the
+/// floor, which ends it in a recoverable error (`native_stack_failure`, as
+/// `depth_room` ends deep calls), not by the poll. Only for a path taken once
+/// for a costly event, never once an instruction; the reading requires that
+/// each still calls `native_stack_failure`.
+const FLOORED: &[(&str, &str)] = &[
+    ("slow_call::retry_call", "a call retried after its autoload loaded: Win64 hands it on to `invoke_full`'s five arguments by a call, which keeps the frame; each round loads a file"),
+];
+
 
 /// Whether every path through CODE from its entry to a return passes one of
 /// TICKS: a call of it spends a tick.
@@ -616,6 +628,9 @@ struct Report {
     /// The functions whose indirect calls (not through a slot) are taken as
     /// calls of native code, which returns: the reading's assumption.
     assumed: Vec<String>,
+    /// The functions of `FLOORED` found, each checking the floor: the
+    /// cycles through them are bounded by it, not by the poll.
+    floored: Vec<String>,
 }
 
 /// FUNCTIONS (name, address, code, frame) read under LAYOUT: what it
@@ -654,6 +669,14 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
         return Err(format!("poll::poll_resume does not reset the budget at 0x{:x} to {}: the layout or the poll changed", layout.budget, layout.poll_ticks));
     }
     if !poll.2.iter().any(|(_, l)| l.starts_with("ret")) { return Err("poll::poll_resume never returns".into()); }
+    // FLOORED's functions found must check the floor: a call or jump to the failure.
+    let failure = functions.iter().find(|(n, _, _, _)| n == "unwind::native_stack_failure").map(|(_, a, _, _)| *a);
+    let floored: Vec<usize> = (0..functions.len()).filter(|&i| FLOORED.iter().any(|(n, _)| *n == functions[i].0)).collect();
+    for &i in &floored {
+        let (name, _, code, _) = &functions[i];
+        let checks = code.iter().any(|(_, l)| { let (op, a) = parts(l); (op == "call" || op.starts_with('j')) && failure.is_some() && branch_target(a) == failure });
+        if !checks { return Err(format!("{name} is FLOORED but never reaches unwind::native_stack_failure: the floor it is bounded by is gone")); }
+    }
     // 2, 3: the frames kept between two checked ticks, as a graph. Its
     // nodes: each function's entry, ANY (a dispatch, which reaches every
     // dispatching function's entry) and RESET (just after a checked tick).
@@ -715,7 +738,7 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
                 }
                 let bounded = (g == f && op == "call").then(|| BOUNDED_SELF_CALLS.iter().find(|(n, _, _)| *n == name.as_str()).map(|(_, times, _)| times * w)).flatten();
                 if let Some(bytes) = bounded { recursion = recursion.max(bytes); }
-                let unfollowed = bounded.is_some() || STOPS.iter().any(|(callee, _)| functions[g].0 == *callee);
+                let unfollowed = bounded.is_some() || STOPS.iter().any(|(callee, _)| functions[g].0 == *callee) || floored.contains(&g);
                 if (op == "call" || op.starts_with('j')) && !unfollowed { to = Some((g, w)); }
             }
             if let Some((g, w)) = to { edges.extend(from.into_iter().map(|u| (u, g, w))); }
@@ -757,7 +780,8 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     if !unknown.is_empty() {
         return Err(format!("indirect calls not known to reach native code alone (INDIRECT_NATIVE): {unknown:?}"));
     }
-    let report = Report { kept: kept.into_iter().map(|((a, b), f)| (a, b, f)).collect(), per_tick, running, driving, recursion, bound, room: layout.room, assumed: assumed.into_iter().collect() };
+    let floored = floored.iter().map(|&i| functions[i].0.clone()).collect();
+    let report = Report { kept: kept.into_iter().map(|((a, b), f)| (a, b, f)).collect(), per_tick, running, driving, recursion, bound, room: layout.room, assumed: assumed.into_iter().collect(), floored };
     if bound > layout.room { return Err(format!("{report:?}: the kept frames may exceed the room above the native floor")); }
     Ok(report)
 }
@@ -1055,6 +1079,7 @@ fn every_windows_dispatch_is_bounded() {
     println!("{binary}: {} engine functions; frames kept by calls (caller -> callee, bytes):", functions.len());
     for (a, b, f) in &report.kept { println!("  {a} -> {b}: {f}"); }
     println!("indirect calls taken as native code's (not dispatching): {}", report.assumed.join(", "));
+    println!("cycles bounded by the native floor, not the poll (FLOORED): {}", report.floored.join(", "));
     println!("most kept between two checked ticks {} bytes; largest dispatching frame {}; driver {}; bounded self-calls {}; bound (POLL_TICKS + 1) x {} + {} + {} + {} = {} of {} bytes",
         report.per_tick, report.running, report.driving, report.recursion, report.per_tick, report.running, report.driving, report.recursion, report.bound, report.room);
 }
@@ -1173,6 +1198,46 @@ fn a_kept_frame_with_no_tick_is_refused() {
         ("romacs_vm::threaded::calls::callee", &["0000000160001000: mov         rax,qword ptr [r8+20h]", "0000000160001004: jmp         rax"], 8),
     ]).unwrap_err();
     assert!(e.contains("unmetered"), "{e}");
+}
+
+/// A cycle through a function that checks the native floor: bounded by the
+/// floor, the frames after it counted to the next tick; refused once the
+/// check is gone.
+#[test]
+fn a_cycle_through_the_floor_is_bounded_by_it() {
+    let leaf: &[&str] = &["0000000160000000: sub         rsp,58h", "0000000160000004: call        0000000160001000", "0000000160000009: add         rsp,58h", "000000016000000D: ret", "000000016000000E: jmp         qword ptr [r8+20h]"];
+    let checked: &[&str] = &[
+        "0000000160001000: sub         rsp,68h",
+        "0000000160001004: mov         rax,rsp",
+        "0000000160001007: cmp         rax,qword ptr [rcx+470h]",
+        "000000016000100E: jb          0000000160001020",
+        "0000000160001010: call        0000000160000000",
+        "0000000160001015: add         rsp,68h",
+        "0000000160001019: ret",
+        "0000000160001020: add         rsp,68h",
+        "0000000160001024: jmp         0000000160002000",
+    ];
+    let failure: &[&str] = &["0000000160002000: ret"];
+    let report = engine(&[
+        ("romacs_vm::threaded::primitives::leaf", leaf, 88),
+        ("romacs_vm::threaded::slow_call::retry_call", checked, 112),
+        ("romacs_vm::threaded::unwind::native_stack_failure", failure, 8),
+    ]).expect("bounded by the floor");
+    assert_eq!(report.floored, vec!["slow_call::retry_call".to_owned()]);
+    assert_eq!(report.per_tick, 112, "the frames after the floor, to the next dispatch");
+    let unchecked: Vec<&str> = checked.iter().copied().filter(|l| !l.contains("jmp         0000000160002000")).collect();
+    let e = engine(&[
+        ("romacs_vm::threaded::primitives::leaf", leaf, 88),
+        ("romacs_vm::threaded::slow_call::retry_call", &unchecked, 112),
+        ("romacs_vm::threaded::unwind::native_stack_failure", failure, 8),
+    ]).unwrap_err();
+    assert!(e.contains("never reaches unwind::native_stack_failure"), "{e}");
+    let e = engine(&[
+        ("romacs_vm::threaded::primitives::leaf", leaf, 88),
+        ("romacs_vm::threaded::slow_call::other_call", checked, 112),
+        ("romacs_vm::threaded::unwind::native_stack_failure", failure, 8),
+    ]).unwrap_err();
+    assert!(e.contains("unmetered"), "a floor check alone is not enough off the list: {e}");
 }
 
 /// Refused: a dispatching function that calls itself keeps a frame each time.
