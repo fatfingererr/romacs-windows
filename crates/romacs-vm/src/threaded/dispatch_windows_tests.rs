@@ -58,9 +58,13 @@ fn layout() -> Layout {
         slots: [handler, handler + size],
         budget: std::mem::offset_of!(super::super::Engine<'static>, budget) as u64,
         poll_ticks: u64::try_from(super::super::lend::POLL_TICKS).expect("a positive tick count"),
-        // The room an engine has above its native floor: `execute_entry` runs
-        // one with at least `ENTRY_ROOM` left, on a fresh segment otherwise.
-        room: super::super::entry::ENTRY_ROOM as u64 - floor,
+        // What an engine may keep between two polls: `execute_entry` runs one
+        // with at least `ENTRY_ROOM` left (on a fresh segment otherwise), its
+        // floor `floor` above the end, and a FLOORED hand-over asks for
+        // `FLOORED_ROOM` above the floor. So that no ordinary run fails one,
+        // the bound fits above that; so that what a chain of them leaves to
+        // the next poll stays on the stack, it fits in that and the headroom.
+        room: (super::super::entry::ENTRY_ROOM as u64 - floor - super::super::entry::FLOORED_ROOM as u64).min(super::super::entry::FLOORED_ROOM as u64 + floor),
     }
 }
 
@@ -457,11 +461,13 @@ const STOPS: &[(&str, &str)] = &[
 
 /// Functions that check the engine's native floor before they hand on, and
 /// why each may keep frames on a cycle: a cycle through one is bounded by the
-/// floor, which ends it in a recoverable error (`native_stack_failure`, as
-/// `depth_room` ends deep calls), not by the poll. Only for a path that
-/// cannot come round again without a costly event between; one crossing of
-/// its edge is counted in the bound, with what comes before and after it to
-/// the ticks. The reading requires that each still calls `native_stack_failure`.
+/// floor, which ends it in a recoverable error (`native_stack_failure`), not
+/// by the poll. Each asks for `entry::FLOORED_ROOM` above the floor, which
+/// the room this reading checks the bound against leaves for it (`layout`):
+/// no ordinary run fails one, and what a chain of them leaves to the next
+/// poll stays on the stack. One crossing of its edge is counted in the
+/// bound, with what comes before and after it to the ticks. The reading
+/// requires that each still calls `native_stack_failure`.
 const FLOORED: &[(&str, &str)] = &[
     ("slow_call::retry_call", "a call retried after its autoload loaded, or a `(lambda ...)` list's after it compiled: Win64 hands it on to `invoke_full`'s five arguments by a call, which keeps the frame. A list's call then enters its closure, a tick; an autoloaded primitive can fail into another autoload with no tick between, each round loading a file"),
     ("apply::apply", "`apply` hands its spread on to `invoke_full`'s five arguments by a call, which keeps the frame; `apply` of `apply` comes back with no tick between, one level an argument of the call"),
@@ -799,6 +805,7 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
     // none starts in a FLOORED function, which only its cut edges reach, but
     // one the reading sees no way into is counted from itself.
     let kinds = floored.len() + ONCE_EDGES.len();
+    assert!(kinds <= 12, "the reading's masks are 2^kinds wide: FLOORED and ONCE_EDGES are lists of a few");
     let mut by_mask: Vec<Vec<Option<u64>>> = vec![vec![None; order.len()]; 1 << kinds];
     for c in 0..order.len() { if !members[c].iter().all(|u| floored.contains(u)) { by_mask[0][c] = Some(0); } }
     let raise = |slot: &mut Option<u64>, v: u64| *slot = Some(slot.map_or(v, |x| x.max(v)));
@@ -844,7 +851,8 @@ fn verify(functions: &[(String, u64, Code, Unwind)], layout: Layout, image: Opti
 /// The instructions of CODE reached from its entry before any of TICKS
 /// (the first), and those reached after one (the second): a call of a
 /// function that always ticks (SPEND) is one. A jump through a switch
-/// (SWITCH) may go to any instruction of the function.
+/// (SWITCH) goes to the cases of its table in IMAGE that the index's known
+/// values pick, or, the table unread, to any instruction of the function.
 fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, spend: impl Fn(usize) -> bool, switch: impl Fn(usize) -> bool, image: Option<&Image>) -> (Vec<bool>, Vec<bool>) {
     let (mut pre, mut post) = (vec![false; code.len()], vec![false; code.len()]);
     // The registers the function's switches are indexed by, and the values
@@ -955,8 +963,6 @@ fn refine(code: &Code, at: usize, r: &str, (known, set): Values, taken: bool) ->
     Some((false, except))
 }
 
-/// The table of the switch whose jump is at AT of CODE, and the register
-/// that indexes it: `lea TABLE(%rip),%B`, then `movsxd (%B,%I,4),…`.
 /// The tables of CODE's switches (SWITCH), by address: they lie one after
 /// another, none running past the next (`room`).
 fn table_bases(code: &Code, switch: impl Fn(usize) -> bool) -> BTreeSet<u64> {
@@ -977,6 +983,8 @@ fn switch_cases(code: &Code, index: &BTreeMap<u64, usize>, at: usize, image: Opt
     targets.iter().map(|(_, t)| index.get(t).copied()).collect()
 }
 
+/// The table of the switch whose jump is at AT of CODE, and the register
+/// that indexes it: `lea TABLE(%rip),%B`, then `movsxd (%B,%I,4),…`.
 fn switch_table(code: &Code, at: usize) -> Option<(u64, String)> {
     let near = at.saturating_sub(12);
     let jump = register(parts(&code[at].1).1.strip_prefix('*')?);

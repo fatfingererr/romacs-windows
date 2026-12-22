@@ -206,9 +206,17 @@ pub(crate) fn resume_parked(vm: &mut Vm, parked: Box<ParkedEngine>, woke: std::r
 /// `NATIVE_STACK_HEADROOM` above the end, so it has the rest above the floor.
 /// More on Windows, whose optimized dispatch keeps frames a poll gives back:
 /// the Windows dispatch reading's bound must fit in what is left above the
-/// floor (`dispatch_windows_tests.rs`); 512 KiB is the red zone a nested run
-/// and the reader grow at already.
-pub(super) const ENTRY_ROOM: usize = if cfg!(windows) { 512 * 1024 } else { 256 * 1024 };
+/// floor and `FLOORED_ROOM` (`dispatch_windows_tests.rs`). Only the bottom
+/// of a 64 MiB evaluator's stack runs its engines on fresh segments.
+pub(super) const ENTRY_ROOM: usize = if cfg!(windows) { 1024 * 1024 } else { 256 * 1024 };
+/// Windows: what a hand-over that keeps its frame and can come round with no
+/// tick between (a retried call, `apply` of `apply`) asks for above the
+/// floor before it goes on. Half an entry's room: an engine keeps at most
+/// the Windows dispatch reading's bound between two polls, which fits in the
+/// other half less the headroom, so no ordinary run is refused; and what a
+/// chain of them leaves to the next poll fits in this and the headroom, so
+/// it stays on the stack.
+pub(super) const FLOORED_ROOM: usize = ENTRY_ROOM / 2;
 fn execute_entry(vm: &mut Vm, entry: Entry<'_>, once: bool) -> Result<Value> {
     // Native reentry (eval/load/macro expansion) shares the Lisp budget, but
     // receives another native stack segment before Rust can exhaust it: as

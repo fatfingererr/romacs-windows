@@ -135,10 +135,9 @@ pub(super) fn retry_call(mut e: Eng<'_, '_>, retry: Box<(Pc<'_>, RootFrame, (usi
     let (pc, function, (start, argc), t2) = retry_target(&mut e, retry);
     // Win64 hands a retry on to five arguments by a call, which keeps this
     // frame: the floor ends a chain of retries (each after an autoload
-    // loaded, no tick between), as `depth_room` ends deep calls. At the
-    // floor itself, not above it: a retry made in an engine's first 128 KiB
-    // must not fail where a call does not.
-    if cfg!(windows) && crate::eval_depth::stack_pointer() < e.native_floor {
+    // loaded, no tick between), as `depth_room` ends deep calls, with
+    // `FLOORED_ROOM` to spare, which no ordinary run uses up.
+    if cfg!(windows) && crate::eval_depth::stack_pointer() < e.native_floor.saturating_add(super::entry::FLOORED_ROOM) {
         return super::unwind::native_stack_failure(&mut e, "native stack exhausted during Lisp evaluation");
     }
     if t2 { t2_dispatch(e, pc, function, start, argc) } else { invoke_full(e, pc, function, start, argc) }
