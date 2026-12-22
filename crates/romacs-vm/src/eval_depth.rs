@@ -213,18 +213,20 @@ impl Vm {
         polled
     }
 
-    /// `ir::optimize`, polling after each pass that changed the body, each a
-    /// walk of the whole of it: a body of millions of operations takes a few,
-    /// some 100 ms each in an optimized build. For a body of `POLLED_PASSES`
-    /// operations or more; `optimize` then makes one pass more, finding
-    /// nothing, which a shorter body does not pay.
+    /// `ir::optimize`, polling after each pass, each a walk of the whole body:
+    /// a body of millions of operations takes a few, some 100 ms each in an
+    /// optimized build. For a body of `POLLED_PASSES` operations or more;
+    /// `optimize` then makes one pass more, finding nothing, which a shorter
+    /// body does not pay.
     pub(crate) fn optimize_polled(&mut self, mut code: Vec<super::Op>, sites: &[Vec<usize>], regs: usize) -> Result<Vec<super::Op>> {
         loop {
-            match crate::ir::optimize_pass(code, sites, regs) {
+            let pass = crate::ir::optimize_pass(code, sites, regs);
+            // Before the next pass, and before `optimize`'s last.
+            self.compile_poll_now()?;
+            match pass {
                 Ok(next) => code = next,
                 Err(done) => return Ok(done),
             }
-            self.compile_poll_now()?;
         }
     }
 
