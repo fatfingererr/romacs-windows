@@ -125,6 +125,7 @@ impl Vm {
 
     fn finish_function(&mut self, mut b: Builder, meta: FinishFn<'_>) -> Result<(usize, Vec<Name>)> {
         let FinishFn { args, body, names, outer, local_specials, source, keep_captures, arity, required, rest } = meta;
+        self.compile_poll_now()?;
         let (macros, late) = self.macro_record.function_record();
         // A forced body already has its source and fixed capture layout.
         let live = !self.mutator.compiling_unit && (!macros.is_empty() || !late.is_empty());
@@ -239,6 +240,7 @@ impl Vm {
         // nesting. A step is counted against `NESTING_LIMIT`, and has native
         // stack, grown when short (`compile_step`), whatever the thread.
         let _step = eval_depth::compile_step_open()?;
+        self.compile_poll()?;
         if eval_depth::compile_room() { self.expr_inner(b, f) } else { self.expr_stepped(b, f) }
     }
 
@@ -270,6 +272,8 @@ impl Vm {
             // A throw to a catch around the compilation is no failure of
             // this form: it leaves now, as GNU's eager expansion's would.
             Err(error) if matches!(self.mutator.propagated_escape, Some(threaded::Escape::Throw(..))) => Err(error),
+            // A compile poll's quit ends the compile, not this form.
+            Err(error) if eval_depth::compile_stopped() => Err(error),
             Err(_) => {
                 // GNU expands this form only when evaluation reaches it, and
                 // signals then (eval.c eval_sub). Discard the partial code and
@@ -312,6 +316,7 @@ impl Vm {
         match expanded {
             Ok(Some(expansion)) => self.expr_owned(b, expansion),
             Ok(None) => self.expr_unexpanded(b, f),
+            Err(error) if eval_depth::compile_stopped() => Err(error),
             Err(_) => self.expansion_failed(b, f, quit),
         }
     }

@@ -352,7 +352,7 @@ pub(crate) fn compile_rooted<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame,
     m.request(&EngineKey, gc, |vm| {
         let form = vm.rooted(frame, i);
         // REENTRY(compile_request, held): an open compiler builder holds collection; the form is FRAME's
-        vm.compile_request(crate::node::Node::V(form)).map(|(function, _)| function)
+        vm.quittable_compile(|vm| vm.compile_request(crate::node::Node::V(form))).map(|(function, _)| function)
     }, (), |_, (), compiled| compiled)
 }
 /// Return only plain data from the request. The frame, if any, roots the
@@ -591,7 +591,7 @@ pub(super) fn deferred(e: &mut Engine<'_>, function: usize) -> Option<usize> {
     e.vm.mutator.eval_depth = e.depth();
     e.vm.mutator.gc_holds += 1;
     // REENTRY(resolve_live, held): the suspended caller retains raw arguments until entry
-    let result = e.suspended(|vm| stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || vm.resolve_live(function)));
+    let result = e.suspended(|vm| stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || vm.quittable_compile(|vm| vm.resolve_live(function))));
     e.vm.mutator.gc_holds -= 1;
     e.vm.mutator.eval_depth = saved_depth;
     e.fatal_image_failure |= e.vm.mutator.execution_fatal;

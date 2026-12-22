@@ -32,6 +32,9 @@ pub(super) const COMPILE_EXHAUSTED: &str = "native stack exhausted while compili
 pub(crate) const NESTING_LIMIT: usize = 16_384;
 /// What a walk past `NESTING_LIMIT` signals.
 pub(crate) const NESTING_EXCEEDED: &str = "source nesting limit exceeded";
+/// Compile steps between two quit polls (`Vm::compile_poll`): some
+/// milliseconds of compiling even in a debug build.
+const COMPILE_POLL_STEPS: u32 = 1024;
 /// The room a compile keeps before each step over a form, and the segment it
 /// grows by when less is left: the reader's, which are the evaluator's nested
 /// callbacks' (`threaded_lend`).
@@ -43,6 +46,41 @@ thread_local! {
     /// (a macro's expander compiling) counts on from it, as its frames sit
     /// on the same stack. Kept per thread, as the stack is.
     static COMPILE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Compile steps left before the next quit poll, on this thread.
+    static COMPILE_POLL: std::cell::Cell<u32> = const { std::cell::Cell::new(COMPILE_POLL_STEPS) };
+    /// Whether a compile on this thread runs inside `Vm::quittable_compile`.
+    static QUITTABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a quit stopped that compile (`Vm::compile_poll`,
+    /// `Vm::datum_stop_due`): what it fails with passes the places that defer
+    /// a failed form to its reach (`compile_stopped`).
+    static STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a quit stopped the compile running on this thread.
+pub(crate) fn compile_stopped() -> bool {
+    STOPPED.get()
+}
+
+/// The outer compile's `QUITTABLE` and `STOPPED`, given back however the
+/// inner one ends, a caught panic included (`Vm::catching`).
+struct Flags(bool, bool);
+
+impl Drop for Flags {
+    fn drop(&mut self) {
+        QUITTABLE.set(self.0);
+        STOPPED.set(self.1);
+    }
+}
+
+/// Whether a compile step is due to poll for quit: one in
+/// `COMPILE_POLL_STEPS`, whatever the form's depth or width (each operand
+/// of a wide form is a step).
+#[inline]
+fn compile_poll_due() -> bool {
+    let left = COMPILE_POLL.get();
+    if left > 1 { COMPILE_POLL.set(left - 1); return false; }
+    COMPILE_POLL.set(COMPILE_POLL_STEPS);
+    true
 }
 
 /// One open compile step: the count it took is given back when it drops,
@@ -152,6 +190,54 @@ impl Vm {
     pub(crate) fn expr_owned(&mut self, b: &mut Builder, f: Form) -> Result<usize> {
         self.expr(b, &f)
     }
+    /// GNU's `maybe_quit` in a compile, at a step `compile_poll_due` names.
+    /// Inside a scope `quittable_compile` granted, a quit stops the compile
+    /// at once, its escape pending (`compile_stopped`); outside one it only
+    /// answers inspections. It collects nothing and runs no Lisp, so the
+    /// collection a compile holds stays held.
+    #[inline]
+    pub(crate) fn compile_poll(&mut self) -> Result<()> {
+        if !compile_poll_due() { return Ok(()); }
+        self.compile_poll_now()
+    }
+
+    /// `compile_poll` now, whatever the count: between a body's steps and
+    /// the passes that finish it, each a walk of the whole body.
+    pub(crate) fn compile_poll_now(&mut self) -> Result<()> {
+        let polled = self.native_poll_text();
+        if polled.is_err() && QUITTABLE.get() { STOPPED.set(true); }
+        polled
+    }
+
+    /// `compile_poll` for a walk that only reads the VM (a datum's
+    /// conversion to a form): whether a quit is due inside a quittable
+    /// compile, the stop then marked for `quittable_compile` to take.
+    pub(crate) fn datum_stop_due(&self) -> bool {
+        let due = QUITTABLE.get() && compile_poll_due() && self.native_stop_due();
+        if due { STOPPED.set(true); }
+        due
+    }
+
+    /// BODY, a compile that an entry able to raise its escape runs (`eval`,
+    /// a lazy body's first call, the loader), in a quit scope: a quit may
+    /// stop it (`compile_poll`, `datum_stop_due`). A stopped compile's
+    /// failure has its escape pending: the poll's, the one a probe saw (taken
+    /// here), or the quit itself when what passed the failure on took it.
+    pub(crate) fn quittable_compile<T>(&mut self, body: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let outer = Flags(QUITTABLE.replace(true), STOPPED.replace(false));
+        let result = self.inside_quit_scope(body);
+        let stopped = STOPPED.get();
+        drop(outer);
+        if stopped && result.is_err() && self.mutator.propagated_escape.is_none()
+            && self.inside_quit_scope(Self::native_poll_text).is_ok()
+        {
+            let quit = self.intern("quit");
+            self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(quit, Value::NIL));
+            self.mutator.propagated_escape_hooked = false;
+        }
+        result
+    }
+
     /// `expr_inner` of F as a step `compile_room` refused to run in place,
     /// its closure out of `expr`'s frame, which every level of a compile holds.
     #[inline(never)]
@@ -262,6 +348,30 @@ impl Vm {
 mod tests {
     use super::*;
     use crate::forwarded;
+
+    /// A compile poll stops a compile wherever its countdown stands when the
+    /// quit comes: swept over the countdown's phase, each stop leaves no
+    /// step counted, the flag down and the quit pending, and the same form
+    /// compiles and runs after.
+    #[test]
+    fn a_compile_stopped_at_any_poll_counts_nothing_after() {
+        let mut vm = Vm::new();
+        vm.enter_busy();
+        let sum = || Form::List(vec![Form::Sym("+".into()), Form::Int(1), Form::Int(2)]);
+        let wide = Form::List(std::iter::once(Form::Sym("progn".into())).chain((0..5000).map(|_| sum())).collect());
+        let holds = vm.mutator.gc_holds;
+        for phase in (1..=COMPILE_POLL_STEPS).step_by(97) {
+            COMPILE_POLL.set(phase);
+            assert!(vm.mutator.quit.interrupt(), "a busy VM takes the press");
+            assert!(vm.quittable_compile(|vm| vm.compile(&wide)).is_err(), "phase {phase}");
+            assert_eq!(COMPILE_STEPS.get(), 0, "phase {phase}");
+            assert!(!compile_stopped(), "phase {phase}");
+            assert_eq!(vm.mutator.gc_holds, holds, "phase {phase}");
+            assert!(matches!(vm.mutator.propagated_escape.take(), Some(crate::threaded::Escape::Signal(..))), "phase {phase}");
+        }
+        let compiled = vm.quittable_compile(|vm| vm.compile(&wide));
+        assert_eq!(compiled.and_then(|f| vm.execute_raw(f)).map(|v| vm.display(v).unwrap()).as_deref(), Ok("3"));
+    }
 
     /// A compile on a small thread (256 KiB; Windows's main thread has
     /// 1 MiB), called from Rust so that no engine grows the stack first: a

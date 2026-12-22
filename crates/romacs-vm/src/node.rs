@@ -186,6 +186,7 @@ impl Vm {
     /// and the shapes only the tree compiler handles, convert that node.
     fn expr_value(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
         let _step = eval_depth::compile_step_open()?;
+        self.compile_poll()?;
         if eval_depth::compile_room() { self.expr_datum(b, value) } else { self.expr_datum_stepped(b, value) }
     }
 

@@ -171,7 +171,9 @@ impl Vm {
     /// Whether a quit raised in a native loop would be acted on: the
     /// evaluator is busy. A form compiling runs Lisp only in its macros'
     /// expansions, whose quit, a safepoint's or a native poll's, the
-    /// compiler already defers to the form's reach (`expansion_failed`).
+    /// compiler defers to the form's reach (`expansion_failed`); the
+    /// compile's own polls stop it where an entry can raise the quit
+    /// (`Vm::quittable_compile`).
     pub(crate) fn native_quit_reached(&self) -> bool {
         self.mutator.quit.busy()
     }

@@ -25,6 +25,9 @@ use parse::Input;
 /// Growing the stack enters no Lisp and collects nothing.
 const READ_STACK_RED_ZONE: usize = 512 * 1024;
 const READ_STACK_SEGMENT: usize = 2 * 1024 * 1024;
+/// What a datum's conversion fails with when a quit stopped it
+/// (`Vm::datum_stop_due`, one probe an element).
+const DATUM_STOPPED: &str = "a datum's conversion stopped by a quit";
 
 /// What a read hands its THEN at once: the datum, with the offsets it began
 /// and ended at (None when only whitespace and comments were left); or the
@@ -146,6 +149,7 @@ impl Vm {
     /// `form_inner`, so a datum read that deep converts on a small thread
     /// too, and a cycle through cars (`#1=(#1#)`) ends at that limit.
     fn grown_datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
+        if depth > 0 && self.datum_stop_due() { return Err(DATUM_STOPPED.into()); }
         stacker::maybe_grow(READ_STACK_RED_ZONE, READ_STACK_SEGMENT, || self.datum_form(value, depth, mode))
     }
     fn datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
