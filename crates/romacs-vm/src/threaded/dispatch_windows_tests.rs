@@ -41,8 +41,6 @@ use std::process::{Command, Stdio};
 /// with at least this much left, on a fresh segment otherwise.
 const ENTRY_ROOM: u64 = 256 * 1024;
 
-/// Registers a Win64 call may change.
-
 /// What the reading needs of the build: the handler slots' offsets in an
 /// instruction, the budget's in the engine, the ticks between polls, and the
 /// room kept frames may take (the entry's room less the floor's headroom).
@@ -774,9 +772,9 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
     // each may hold along each path (absent: any), so that a switch goes
     // only to the cases those values pick.
     let tracked: BTreeSet<String> = (0..code.len()).filter(|&at| switch(at)).filter_map(|at| switch_table(code, at)).map(|(_, r)| r).collect();
-    type Known = BTreeMap<String, BTreeSet<u64>>;
-    let key = |known: &Known| -> Vec<(String, Vec<u64>)> { known.iter().map(|(r, v)| (r.clone(), v.iter().copied().collect())).collect() };
-    let mut seen: BTreeSet<(usize, bool, Vec<(String, Vec<u64>)>)> = BTreeSet::new();
+    type Known = BTreeMap<String, Values>;
+    let key = |known: &Known| -> Vec<(String, bool, Vec<u64>)> { known.iter().map(|(r, (k, v))| (r.clone(), *k, v.iter().copied().collect())).collect() };
+    let mut seen: BTreeSet<(usize, bool, Vec<(String, bool, Vec<u64>)>)> = BTreeSet::new();
     let mut work: Vec<(usize, bool, Known)> = vec![(0, false, Known::new())];
     while let Some((at, after, known)) = work.pop() {
         if at >= code.len() || !seen.insert((at, after, key(&known))) { continue; }
@@ -784,7 +782,7 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
         let next = after || ticks.contains(&at) || spend(at);
         let (op, args) = parts(&code[at].1);
         if switch(at) {
-            let cases = switch_table(code, at).zip(image).map(|((table, r), image)| { let targets = image.cases(table, known.get(&r), (code[0].0, code[code.len() - 1].0)); (r, targets) });
+            let cases = switch_table(code, at).zip(image).and_then(|((table, r), image)| image.cases(table, known.get(&r), (code[0].0, code[code.len() - 1].0)).map(|targets| (r, targets)));
             match cases {
                 // Each case is reached with its index the values that pick it.
                 Some((r, targets)) => {
@@ -793,7 +791,7 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
                     for (t, vs) in by {
                         let Some(&i) = index.get(&t) else { continue };
                         let mut k = known.clone();
-                        k.insert(r.clone(), vs);
+                        k.insert(r.clone(), (true, vs));
                         work.push((i, next, k));
                     }
                 }
@@ -802,7 +800,8 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
             continue;
         }
         // The table read (`movsxd (%B,%I,4),%I`, then `add %B,%I`) keeps what is known of the index it read.
-        let preamble = |r: &str| (op.starts_with("movs") && args.contains(&format!(",{r},4)"))) || (op == "add" && args.ends_with(&format!(",{r}")));
+        let near_switch = (at + 1..(at + 5).min(code.len())).any(&switch);
+        let preamble = |r: &str| near_switch && ((op.starts_with("movs") && args.contains(&format!(",{r},4)"))) || (op == "add" && args.ends_with(&format!(",{r}"))));
         let mut known = known;
         for r in &tracked { if writes(op, args, r) && !preamble(r) { known.remove(r); } }
         let taken = branch_target(args).and_then(|t| index.get(&t).copied());
@@ -810,10 +809,10 @@ fn phases(code: &Code, index: &BTreeMap<u64, usize>, ticks: &BTreeSet<usize>, sp
             let mut k = known.clone();
             if op.starts_with('j') && op != "jmp" {
                 for r in &tracked {
-                    match refine(code, at, r, k.get(r).cloned(), Some(i) == taken) {
+                    match refine(code, at, r, k.get(r).cloned().unwrap_or_default(), Some(i) == taken) {
                         None => continue 'next,
-                        Some(Some(v)) => { k.insert(r.clone(), v); }
-                        Some(None) => { k.remove(r); }
+                        Some((false, except)) if except.is_empty() => { k.remove(r); }
+                        Some(v) => { k.insert(r.clone(), v); }
                     }
                 }
             }
@@ -829,10 +828,19 @@ fn writes(op: &str, args: &str, r: &str) -> bool {
     !reads_only(op) && args.rsplit_once(',').map_or(!args.is_empty() && register(args) == r, |(_, d)| register(d) == r)
 }
 
+/// The most entries a switch's table is read for; a table that long is
+/// taken as unknown.
+const LIMIT: u64 = 256;
+
+/// What is known of a register's value: exactly one of a set (true), or
+/// anything but a set (false; nothing known: an empty one).
+type Values = (bool, BTreeSet<u64>);
+
 /// VALUES of the register R after the conditional branch at AT of CODE,
 /// TAKEN or not, as the compare before it says (`test %r,%r`, `cmp $K,%r`);
-/// None for a path no value can take. Unknown values are 0 to 63.
-fn refine(code: &Code, at: usize, r: &str, values: Option<BTreeSet<u64>>, taken: bool) -> Option<Option<BTreeSet<u64>>> {
+/// None for a path no value can take. What is unknown stays unknown unless
+/// the compare bounds it from above, so no path a value can take is pruned.
+fn refine(code: &Code, at: usize, r: &str, (known, set): Values, taken: bool) -> Option<Values> {
     let k = at.checked_sub(1).and_then(|b| {
         let (op, a) = parts(&code[b].1);
         let (src, dst) = a.split_once(',')?;
@@ -842,19 +850,28 @@ fn refine(code: &Code, at: usize, r: &str, values: Option<BTreeSet<u64>>, taken:
             _ => None,
         }
     });
-    let Some(k) = k else { return Some(values) };
+    let Some(k) = k else { return Some((known, set)) };
     let (op, _) = parts(&code[at].1);
-    let keep: fn(u64, u64) -> bool = match (op, taken) {
-        ("je" | "jz", true) | ("jne" | "jnz", false) => |v, k| v == k,
-        ("je" | "jz", false) | ("jne" | "jnz", true) => |v, k| v != k,
-        ("ja", true) | ("jbe", false) => |v, k| v > k,
-        ("ja", false) | ("jbe", true) => |v, k| v <= k,
-        ("jae" | "jnb", true) | ("jb", false) => |v, k| v >= k,
-        ("jae" | "jnb", false) | ("jb", true) => |v, k| v < k,
-        _ => return Some(values),
+    // The relation the path takes, as (below k, at k, above k) allowed.
+    let (below, equal, above) = match (op, taken) {
+        ("je" | "jz", true) | ("jne" | "jnz", false) => (false, true, false),
+        ("je" | "jz", false) | ("jne" | "jnz", true) => (true, false, true),
+        ("ja", true) | ("jbe", false) => (false, false, true),
+        ("ja", false) | ("jbe", true) => (true, true, false),
+        ("jae" | "jnb", true) | ("jb", false) => (false, true, true),
+        ("jae" | "jnb", false) | ("jb", true) => (true, false, false),
+        _ => return Some((known, set)),
     };
-    let left: BTreeSet<u64> = values.map_or_else(|| (0..64).collect(), |v| v).into_iter().filter(|&v| keep(v, k)).collect();
-    if left.is_empty() { None } else { Some(Some(left)) }
+    let keep = |v: u64| (v < k && below) || (v == k && equal) || (v > k && above);
+    if known || (!above && k < LIMIT) {
+        let all: BTreeSet<u64> = if known { set } else { (0..=k).filter(|v| !set.contains(v)).collect() };
+        let left: BTreeSet<u64> = all.into_iter().filter(|&v| keep(v)).collect();
+        return (!left.is_empty()).then_some((true, left));
+    }
+    // Unknown and unbounded above: only an excluded value can be learnt.
+    let mut except = set;
+    if !equal { except.insert(k); }
+    Some((false, except))
 }
 
 /// The table of the switch whose jump is at AT of CODE, and the register
@@ -914,15 +931,14 @@ impl Image {
     }
     /// The cases of the switch on TABLE (each entry the case's offset from
     /// it) that VALUES pick, or, with none known, every entry until one
-    /// leaves the function's RANGE.
-    fn cases(&self, table: u64, values: Option<&BTreeSet<u64>>, (start, end): (u64, u64)) -> Vec<(u64, u64)> {
+    /// leaves the function's RANGE; None when the table cannot be read.
+    fn cases(&self, table: u64, values: Option<&Values>, (start, end): (u64, u64)) -> Option<Vec<(u64, u64)>> {
         let target = |v: u64| self.i32_at(table + 4 * v).map(|d| table.wrapping_add_signed(i64::from(d))).filter(|t| (start..=end).contains(t));
         // The table's entries: those from the first that land in the function.
-        let len = u64::try_from((0..64).map_while(target).count()).unwrap_or(0);
-        match values {
-            Some(values) => values.iter().filter(|&&v| v < len).filter_map(|&v| target(v).map(|t| (v, t))).collect(),
-            None => (0..len).filter_map(|v| target(v).map(|t| (v, t))).collect(),
-        }
+        let len = u64::try_from((0..LIMIT).map_while(target).count()).unwrap_or(0);
+        if len == 0 || len == LIMIT { return None; }
+        let pick = |v: u64| match values { Some((true, set)) => set.contains(&v), Some((false, except)) => !except.contains(&v), None => true };
+        Some((0..len).filter(|&v| pick(v)).filter_map(|v| target(v).map(|t| (v, t))).collect())
     }
 }
 
