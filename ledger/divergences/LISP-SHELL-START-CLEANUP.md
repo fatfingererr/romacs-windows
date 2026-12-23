@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| LISP-SHELL-START-CLEANUP | What `shell` (`lisp/shell.el`) leaves when the start of a new shell fails | GNU's `shell` starts the process (`make-comint-in-buffer`, which runs `comint-exec-hook`), then runs `shell-mode` and the start file; when any of these signals or is quit, the new process stays alive in its buffer | When the buffer had no live process (`comint-check-proc`) and its start then signals, is quit or throws, before `shell-mode` and the start file are done, the process it started is deleted: the buffer's process if it is live and not the one the buffer had before the start (a network process, which `comint-check-proc` does not count). A buffer whose process is alive starts none | **User-observable:** a shell whose mode or start fails leaves no hidden process behind. **Package-observable:** after such a failure the buffer has no live process, where GNU's has one. `test/romacs/lisp/romacs-windows-shells-tests.el` | <!-- symbols: shell, shell-mode, comint-exec-hook -->

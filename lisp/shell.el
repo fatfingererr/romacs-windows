@@ -976,20 +976,32 @@ Make the shell buffer the current buffer, and return it.
          (setq startfile (locate-user-emacs-file
                           (concat "init_" name ".sh"))))
        (setq-local shell--start-prog (file-name-nondirectory prog))
-       (apply #'make-comint-in-buffer "shell" buffer prog
-              nil
-              (if (and xargs-name (boundp xargs-name))
-                  (symbol-value xargs-name)
-                '("-i")))
-       (shell-mode)
-       (when (file-exists-p startfile)
-         ;; Wait until the prompt has appeared.
-         (while (= start-point (point))
-           (sleep-for 0.1))
-         (shell-eval-command
-          (with-temp-buffer
-            (insert-file-contents startfile)
-            (buffer-string)))))))
+       ;; Romacs: the shell started here is not left running when its start
+       ;; fails or is quit (`comint-exec-hook', the mode, the start file).
+       ;; What the buffer had before, which `comint-check-proc' calls not
+       ;; alive (a network process may be), is never the one deleted.
+       (let ((ready nil) (old (get-buffer-process buffer)))
+         (unwind-protect
+             (progn
+               (apply #'make-comint-in-buffer "shell" buffer prog
+                      nil
+                      (if (and xargs-name (boundp xargs-name))
+                          (symbol-value xargs-name)
+                        '("-i")))
+               (shell-mode)
+               (when (file-exists-p startfile)
+                 ;; Wait until the prompt has appeared.
+                 (while (= start-point (point))
+                   (sleep-for 0.1))
+                 (shell-eval-command
+                  (with-temp-buffer
+                    (insert-file-contents startfile)
+                    (buffer-string))))
+               (setq ready t))
+           (let ((started (get-buffer-process buffer)))
+             (when (and (not ready) started (not (eq started old))
+                        (process-live-p started))
+               (delete-process started))))))))
   (when shell-kill-buffer-on-exit
     (let* ((buffer (current-buffer))
            (process (get-buffer-process buffer))
