@@ -5079,10 +5079,13 @@ based on `default-directory'.  See Info node `(elisp)Magic File
 Names'.
 
 If a file name handler is unable to retrieve the effective uid,
-this function will instead return -1."
+this function will instead return -1.  So it does for a local
+directory on Windows, which gives a user no number (`user-uid'
+signals there; `romacs-user-id' names the user)."
   (if-let* ((handler (find-file-name-handler default-directory 'file-user-uid)))
       (funcall handler 'file-user-uid)
-    (user-uid)))
+    ;; Romacs: no number for a user on Windows (W32-FILE-USER-UID).
+    (if (eq system-type 'windows-nt) -1 (user-uid))))
 
 (defun file-group-gid ()
   "Return the connection-local effective gid.
@@ -5091,10 +5094,12 @@ based on `default-directory'.  See Info node `(elisp)Magic File
 Names'.
 
 If a file name handler is unable to retrieve the effective gid,
-this function will instead return -1."
+this function will instead return -1.  So it does for a local
+directory on Windows, which gives a process no group number."
   (if-let* ((handler (find-file-name-handler default-directory 'file-group-gid)))
       (funcall handler 'file-group-gid)
-    (group-gid)))
+    ;; Romacs: no number for a group on Windows (W32-FILE-USER-UID).
+    (if (eq system-type 'windows-nt) -1 (group-gid))))
 
 (defun max-mini-window-lines (&optional frame)
   "Compute maximum number of lines for echo area in FRAME.
