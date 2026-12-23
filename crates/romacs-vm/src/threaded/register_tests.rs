@@ -270,10 +270,10 @@ fn an_autoloaded_apply_keeps_its_spread_across_a_moving_collection() {
     let mut vm = Vm::new();
     vm.set_gc_verify(true);
     vm.set_gc_moving(true);
-    let source = format!(
-        "(progn (fset 'sp-f '(autoload \"{}\" nil nil nil)) (apply #'sp-f (list (list 'a) (list 'b))))",
-        path.display()
-    );
+    // The path as a Lisp string, its backslashes and quotes escaped (a
+    // Windows path's `\U` read bare is an escape).
+    let file = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let source = format!("(progn (fset 'sp-f '(autoload \"{file}\" nil nil nil)) (apply #'sp-f (list (list 'a) (list 'b))))");
     let value = vm.eval_source(&source).map(|v| v.display().unwrap());
     std::fs::remove_file(&path).unwrap();
     assert_eq!(value.unwrap(), "((a) (b))");

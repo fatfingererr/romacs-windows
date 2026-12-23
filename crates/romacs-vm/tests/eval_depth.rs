@@ -129,14 +129,16 @@ fn a_file_of_20000_forms_loads_and_evaluates_as_a_buffer() {
             "(defun gen-f{i} (x) (let ((a x) (b {i})) (setq a (if (> a 0) (* b 2) (- b 1))) (list a \"s{i}\" '(q . {i}))))").unwrap();
     }
     std::fs::write(&file, forms).unwrap();
-    let file = file.display().to_string();
+    // A Lisp string of the path, its backslashes and quotes escaped: a
+    // Windows path spliced bare reads `\U` of `C:\Users` as an escape.
+    let file = format!("\"{}\"", file.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         let mut eval = |source: String| eval_display(&mut vm, &source);
-        assert_eq!(eval(format!(r#"(progn (load "{file}" nil t) (list (gen-f19999 1) (fboundp 'gen-f0)))"#)),
+        assert_eq!(eval(format!(r#"(progn (load {file} nil t) (list (gen-f19999 1) (fboundp 'gen-f0)))"#)),
             Ok("((39998 \"s19999\" (q . 19999)) t)".into()), "LOAD_20000_FORMS");
-        assert_eq!(eval(format!(r#"(progn (fmakunbound 'gen-f19999) (with-temp-buffer (set (make-local-variable (quote lexical-binding)) t) (insert-file-contents "{file}") (eval-buffer)) (gen-f19999 0))"#)),
+        assert_eq!(eval(format!(r#"(progn (fmakunbound 'gen-f19999) (with-temp-buffer (set (make-local-variable (quote lexical-binding)) t) (insert-file-contents {file}) (eval-buffer)) (gen-f19999 0))"#)),
             Ok("(19998 \"s19999\" (q . 19999))".into()), "EVAL_BUFFER_20000_FORMS");
     }).unwrap().join().expect("FORMS_20000_CHILD");
     let _ = std::fs::remove_dir_all(&dir);
