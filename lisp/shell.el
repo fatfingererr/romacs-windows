@@ -783,6 +783,9 @@ command."
 		  ((string-equal shell "bash") "command dirs")
 		  ((and (string-equal shell "bash.exe")
                         (eq system-type 'windows-nt)
+                        ;; Romacs: no `w32-application-type' (GNU's w32proc.c)
+                        ;; yet: without it, an MSYS bash is asked as any other.
+                        (fboundp 'w32-application-type)
                         (eq (w32-application-type (executable-find "bash.exe"))
                             'msys))
                    "command pwd -W")
