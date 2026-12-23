@@ -26,9 +26,11 @@ held back are on the grid; the rest of that update is shown unsynchronized.
 
 The event loop counts the input bytes sent to it and not yet written to the
 PTY (`EventLoop::set_unwritten`, `EventLoopSender::unwritten`); input dropped
-for a screen that is gone leaves the count, and the count is zero once the
-loop ends. On Windows the helper hands input on to the loop only while no
-more than 2 MiB of it is unwritten (`pace`, `crates/romacs-vm-gui/src/terminal/helper_windows.rs`).
+for a screen that is gone leaves the count, and the count is zero once a
+loop that ran ends: its receiver is dropped first, so no send's bytes stay
+counted. (A loop that fails to register its PTY never ran.) On
+Windows the helper hands input on to the loop only while no more than 2 MiB
+of it is unwritten (`pace`, `crates/romacs-vm-gui/src/terminal/helper_windows.rs`).
 
 On Windows (`src/tty/windows/`) a terminal's shell is on a pseudoconsole, and
 these differ from upstream's. Their tests are

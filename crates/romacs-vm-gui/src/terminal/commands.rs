@@ -203,7 +203,7 @@ impl Commands {
             .map_err(|queued| {
                 // Never waits: the writer holds the wire while it writes.
                 let ended = matches!(self.wire.0.try_lock().as_deref(), Ok(WireState::Closed));
-                if ended { EXITED.into() } else { format!("Terminal input is full: {queued} bytes wait for the terminal's program, so none of these {size} were sent") }
+                if ended { EXITED.into() } else { format!("Terminal input is full: {queued} bytes wait in its transport to the console, so none of these {size} were sent") }
             })
     }
 

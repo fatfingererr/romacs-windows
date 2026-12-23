@@ -635,6 +635,7 @@ impl Helper {
         notify: &crossbeam_channel::Sender<()>,
         slave: &mut Option<OwnedFd>,
     ) -> Result<bool, String> {
+        #[cfg(windows)] side::taken(&record);
         let Some(talk) = self.conversation.as_mut().filter(|t| t.id == id) else { return Ok(true) };
         let mut r = Reader(&record.payload);
         talk.fds.extend(fds);

@@ -30,3 +30,8 @@ host side.
   `Character(13)` or `Character(9)` is no key a user can press.
 - A keymap with a default (`[t]`) binding takes `C-m`, `C-i`, `C-[`, `tab`
   and `return` before `function-key-map` makes them RET, TAB or ESC.
+- Windows: a terminal's conversation is one ordered stream. Once its
+  helper's pacer is full (`crates/romacs-vm-gui/src/terminal/helper_windows.rs`),
+  acknowledgments, resizes and `CLOSE` behind the next input wait as long
+  as the console takes nothing; the editor's close ends the helper two
+  seconds on.

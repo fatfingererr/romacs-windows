@@ -366,7 +366,11 @@ where
 
             // The evented instances are not dropped here so deregister them explicitly.
             let _ = self.pty.deregister(&self.poll);
-            // Romacs: what was not written never will be.
+            // Romacs: what was not written never will be. The receiver goes
+            // first: a send from now on fails and is refunded, so no send's
+            // bytes stay counted (the loop is dropped later; it is not run
+            // again, as its own sender still names the old channel).
+            self.rx = PeekableReceiver::new(mpsc::channel().1);
             self.unwritten.store(0, Ordering::Release);
 
             (self, state)

@@ -401,11 +401,12 @@ fn lines_of(lead: usize, lines: usize) -> Vec<u8> {
     ["b".repeat(lead), line.repeat(lines)].concat().into_bytes()
 }
 
-/// What the console has not taken waits, and no more than about 19 MiB of it
-/// (the editor's 8 MiB, and the helper's 10 MiB and the record its reader
-/// holds): a send past that is refused whole; room comes back only as the
-/// console takes input, the program reading none of it; and closing still
-/// ends the shell and what it runs (`commands.rs`, `helper_windows.rs`).
+/// What the console has not taken waits, and no more than about 21 MiB of it
+/// (the editor's 8 MiB; in the helper the pacer's 8, the event loop's 2 and
+/// two records, and the record its reader holds): a send past that is
+/// refused whole; room comes back only as the console takes input, the
+/// program reading none of it; and closing still ends the shell and what it
+/// runs (`commands.rs`, `helper_windows.rs`).
 #[test]
 fn input_for_a_program_that_reads_none_waits_bounded_and_is_refused_whole() {
     let home = tempfile::tempdir().unwrap();
@@ -438,8 +439,31 @@ fn input_for_a_program_that_reads_none_waits_bounded_and_is_refused_whole() {
     let again = refill();
     assert!(again <= 4, "{again} MiB taken in 3 s, after {filled} more: the helper held none of it");
     soon("room for another MiB", 90, || { view.pump(&mut service, id); service.send(id, &mebibyte).is_ok() });
+    // Closed with input still held: the helper's reader may not reach the
+    // CLOSE behind it, and the editor ends the helper two seconds on.
+    let closing = Instant::now();
     service.close(id).unwrap();
     soon("the shell and ping end", 30, || std::fs::remove_dir(home.path()).is_ok());
+    println!("closed under input pressure: the shell's folder free after {:?}", closing.elapsed());
+    assert!(closing.elapsed() < Duration::from_secs(15), "closing took {:?}", closing.elapsed());
+}
+
+/// A fixture for `harness/terminal_end_windows.py`, which ends this process
+/// by its handle once it has said READY (an editor's death): a terminal
+/// running `ping` in ROMACS_FIXTURE_DIR, pressed with input until a send is
+/// refused, then left waiting; the script sees the helper and shell end.
+#[test]
+#[ignore = "a fixture, run by its script, which ends it"]
+fn fixture_a_pressed_terminal_waits_to_be_ended() {
+    let Some(folder) = std::env::var_os("ROMACS_FIXTURE_DIR") else { return };
+    let mut service = Service::new();
+    let (id, mut view) = shell_in(&mut service, "cmd", Path::new(&folder), 100, 30);
+    service.send(id, b"ping -n 600 127.0.0.1\r").unwrap();
+    view.wait(&mut service, id, "ping in the foreground", |view| !view.state.shell_foreground);
+    let mebibyte = lines_of(0, 1024);
+    let taken = (0..64).take_while(|_| service.send(id, &mebibyte).is_ok()).count();
+    println!("READY {taken} MiB taken");
+    std::thread::sleep(Duration::from_secs(600));
 }
 
 /// Two terminals pressed at once each keep their own bound, and both close.
