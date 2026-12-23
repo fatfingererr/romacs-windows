@@ -525,7 +525,7 @@ paging ever holds live delivery back.
     =handle.id= is the service's short id for the request; the harness's
     own request id, of any length, stays in the service.
   - =choices= lists what this harness accepts for this request:
-    - Claude: allow once, allow for the session, deny with a reason;
+    - Claude: allow once, allow for the session when offered, deny with a reason;
     - Codex: accept, accept for the session, decline; permissions in
       =turn= or =session= scope.
 - *Arriving and leaving.*  A request arrives as =pending.added=.  It

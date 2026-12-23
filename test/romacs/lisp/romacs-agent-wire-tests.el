@@ -415,4 +415,23 @@ raised: each sent field as it held it, the last of them marked :last."
     (should (member '(:type handshake :state (:speed nil))
                     (romacs-agent--claude-message-events message nil t)))))
 
+(ert-deftest romacs-agent-wire-claude-session-scope ()
+  (dolist (flag '(nil :false t))
+    (dolist (suggestions (list [] (vector (romacs-mcp--object "type" "addRules"))))
+      (let* ((session (romacs-agent--make :id "scope" :harness 'claude))
+             (request (romacs-mcp--object "subtype" "can_use_tool" "tool_name" "Edit"
+                                          "permission_suggestions" suggestions))
+             (line (romacs-mcp--object "type" "control_request" "request_id" "id" "request" request)))
+        (when flag (puthash "suppress_always_allow_rule" flag request))
+        (let* ((event (car (romacs-agent--decode-driver-record session 'out line)))
+               (wire (romacs-agent-wire-request event)))
+          (dolist (ask (list event (romacs-agent-wire--asked wire)))
+            (should (eq (not (string-search "allow for this session" (romacs-agent-log--ask-keys ask)))
+                        (eq flag t))))
+          (puthash "id" request (romacs-agent-approvals session))
+          (should (romacs-agent--claude-respond session "id" t nil))
+          (if (eq flag t)
+              (should-error (romacs-agent--claude-respond session "id" '(:always t) nil) :type 'user-error)
+            (should (romacs-agent--claude-respond session "id" '(:always t) nil))))))))
+
 ;;; romacs-agent-wire-tests.el ends here

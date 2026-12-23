@@ -487,6 +487,8 @@ quoted key."
 (defun romacs-agent--claude-session-rules (request)
   "The permission updates allowing REQUEST's tool for the rest of the
 session: what Claude Code suggests, kept to the session, else its tool."
+  (when (eq (gethash "suppress_always_allow_rule" request) t)
+    (user-error "Claude Code only permits a one-time approval for this request"))
   (let ((suggestions (gethash "permission_suggestions" request)))
     (if (and (vectorp suggestions) (> (length suggestions) 0))
         (vconcat (mapcar (lambda (suggestion)

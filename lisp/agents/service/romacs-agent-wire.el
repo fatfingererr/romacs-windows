@@ -136,8 +136,10 @@ and live give a request the same."
                                                                               :description (cdr (assoc label (plist-get props :notes)))))))))))
       (put "plan" (if (and plan (hash-table-p input) (stringp (gethash "plan" input))) (gethash "plan" input) :null))
       (put "choices" (if questions []
-                       (romacs-agent-wire-value '((:decision "allow" :scope "once") (:decision "allow" :scope "session")
-                                                  (:decision "deny" :scope "once"))))))
+                       (romacs-agent-wire-value
+                        (delq nil (list '(:decision "allow" :scope "once")
+                                        (unless (plist-get event :once-only) '(:decision "allow" :scope "session"))
+                                        '(:decision "deny" :scope "once")))))))
     request))
 
 (defun romacs-agent-wire--asked (request)
@@ -159,6 +161,9 @@ and live give a request the same."
                                                          :multi (equal (funcall get q "select") "many"))
                                                    (when (eq (and (hash-table-p q) (gethash "free_text" q)) :false)
                                                      (list :no-other t)))))
+          :once-only (and (equal kind "tool") (vectorp (gethash "choices" request))
+                          (not (cl-loop for choice across (gethash "choices" request)
+                                        thereis (equal (funcall get choice "scope") "session"))))
           :plan (equal kind "plan")
           :user (and (member kind '("question" "plan")) t))))
 

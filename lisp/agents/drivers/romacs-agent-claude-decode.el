@@ -268,6 +268,7 @@ its account refused a request of the turn
     (let ((tool (gethash "tool_name" request))
           (input (gethash "input" request)))
       (list :type 'approval :request-id id :tool tool :input input
+            :once-only (eq (gethash "suppress_always_allow_rule" request) t)
             :description (gethash "description" request) :plan (equal tool "ExitPlanMode")
             :questions (and (equal tool "AskUserQuestion") (romacs-agent--claude-questions input))))))
 

@@ -87,6 +87,8 @@ call's input, or nil for a plan, shown above it."
          (romacs-agent-log--keys 'romacs-agent-log-allow "choose" 'romacs-agent-log-deny "decline"))
         ((plist-get event :plan)
          (romacs-agent-log--keys 'romacs-agent-log-allow "proceed" 'romacs-agent-log-deny "keep planning, saying why"))
+        ((plist-get event :once-only)
+         (romacs-agent-log--keys 'romacs-agent-log-allow "allow" 'romacs-agent-log-deny "deny"))
         (t (romacs-agent-log--keys 'romacs-agent-log-allow "allow" 'romacs-agent-log-allow-always "allow for this session"
                                    'romacs-agent-log-deny "deny"))))
 
@@ -114,6 +116,7 @@ call's input, or nil for a plan, shown above it."
                                        'romacs-agent-log-request id
                                        'romacs-agent-log-full (list (plist-get event :input))
                                        'romacs-agent-log-questions (plist-get event :questions)
+                                       'romacs-agent-log-once-only (plist-get event :once-only)
                                        'romacs-agent-log-plan (plist-get event :plan)
                                        'keymap romacs-agent-log-ask-map))
     (push (romacs-agent-log-ask--make :id id :start start :end (copy-marker romacs-agent-log--end))
@@ -132,6 +135,7 @@ call's input, or nil for a plan, shown above it."
                         (at (text-property-any start end 'romacs-agent-log-keys t)))
               (let* ((props (text-properties-at at))
                      (event (list :questions (plist-get props 'romacs-agent-log-questions)
+                                  :once-only (plist-get props 'romacs-agent-log-once-only)
                                   :plan (plist-get props 'romacs-agent-log-plan)))
                      (row (concat "  " (romacs-agent-log--ask-keys event))))
                 ;; Keep the newline so point and window markers stay on this request.
