@@ -35,6 +35,7 @@ fn out_needs_parse(text: &str, idle: bool) -> bool {
         || text.contains("\"error\"")
         || text.contains("\"control_request\"")
         || text.contains("requestApproval\"")
+        || text.contains("\"mcpServer/elicitation/request\"")
         || text.contains("requestUserInput\"")
         || text.contains("request_permission\"")
         || text.contains("\"serverRequest/resolved\"")
@@ -163,6 +164,7 @@ pub(super) fn ask_id(kind: Option<&str>, payload: &Json) -> Option<String> {
     }
     if let Some(method) = payload.get("method").and_then(Json::as_str)
         && (method.contains("requestApproval")
+            || method == "mcpServer/elicitation/request"
             || method.contains("requestUserInput")
             || method.contains("request_permission"))
     {

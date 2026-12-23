@@ -33,6 +33,26 @@ fn replay_vec(store: &mut RingStore, from: u64) -> Vec<Json> {
 }
 
 #[test]
+fn codex_elicitation_needs_attention_and_replays_while_idle_or_running() {
+    for active in [false, true] {
+        let dir = temp_dir("elicitation");
+        let mut ring = RingStore::open(&dir, None, 0, "codex".into(), "run".into()).unwrap();
+        if active {
+            keep_one(&mut ring, 1, "in", &json!({"method":"turn/start"}));
+        }
+        let ask = json!({"method":"mcpServer/elicitation/request","id":7,"params":{"threadId":"child","mode":"form"}});
+        keep_one(&mut ring, 2, "out", &ask);
+        let status = read_status(&dir);
+        assert_eq!(status["state"], "ask");
+        assert_eq!(status["attention"], 1);
+        assert_eq!(replay_vec(&mut ring, 0).iter().filter(|r| r["out"] == ask).count(), 1);
+        keep_one(&mut ring, 3, "in", &json!({"id":7,"result":{}}));
+        assert_eq!(read_status(&dir)["attention"], 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn unanswered_requests_survive_their_turn_once_and_clear_on_reply_or_exit() {
     let dir = temp_dir("requests");
     let mut ring = RingStore::open(&dir, None, 0, "codex".into(), "run".into()).unwrap();
