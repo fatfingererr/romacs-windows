@@ -1568,7 +1568,8 @@ containing it, until no links are left at any level.
   ;; walked natively (LISP-NATIVE-TRUENAME); the walk returns nil to leave
   ;; a name to the algorithm below, which also answers inside a handler's
   ;; own call, where some operations' handlers are inhibited.
-  (or (and (null counter) (null prev-dirs)
+  (or (file-truename--null-device filename)
+      (and (null counter) (null prev-dirs)
            (null inhibit-file-name-operation) (null inhibit-file-name-handlers)
            (let ((name (file-truename--local-name filename)))
              (and name
@@ -1601,6 +1602,26 @@ every operation, so the native walk's `file-truename' checks find it."
                          (not (memq 'file-truename operations)))
               handlers (cdr handlers))))
     found))
+
+(defun file-truename--null-device (filename)
+  "Windows's `null-device' if FILENAME names it and no handler claims it.
+A device is not a file, so the null device's true name is itself, as
+`expand-file-name' spells it, in any letter case: a fresh string.  Only
+that device is answered so: any other name in the device namespace
+\(`//./CON', a named pipe) still signals, as the primitives the walk
+asks refuse it.  Else nil."
+  (and (eq system-type 'windows-nt)
+       (stringp filename) (stringp null-device)
+       ;; Only a name in the device namespace (`//./', `//?/') is expanded
+       ;; here: a UNC name goes the way it went.
+       (string-match-p "\\`[/\\\\][/\\\\][.?][/\\\\]" filename)
+       (null (find-file-name-handler filename 'file-truename))
+       (let ((device (expand-file-name null-device))
+             (expanded (expand-file-name filename)))
+         (and (eq t (compare-strings expanded nil nil device nil nil t))
+              (null (find-file-name-handler expanded 'file-truename))
+              ;; `expand-file-name' may give back its own argument.
+              (copy-sequence device)))))
 
 (defun file-truename--local-name (filename)
   "FILENAME made absolute for the native walk, or nil to leave it to GNU's.
