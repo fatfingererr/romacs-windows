@@ -86,7 +86,7 @@ try {
     # dispatch-verified.txt, its program's SHA-256 first; tools/package-release-windows packages no other.
     $exe="$Drive\target\$triple\release\romacs-vm-gui.exe"; $stamp="$Drive\target\$triple\release\dispatch-verified.txt"
     Remove-Item -Force $stamp -EA SilentlyContinue; $env:ROMACS_DUMPBIN=Find-Dumpbin; $env:ROMACS_DISPATCH_BINARY=$exe
-    $hash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); $tree=(git rev-parse HEAD^{tree}) + $(if (git status --porcelain) { ' with changes' } else { '' })
+    $hash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); $tree=(git rev-parse 'HEAD^{tree}') + $(if (git status --porcelain) { ' with changes' } else { '' })
     # The reading's own build is a test build of the engine (its layout checked against the program read), under cmd so
     # that cargo's progress on stderr is not taken for PowerShell's errors.
     $test="cargo $($first -join ' ') --config `"$config`" test --locked --jobs $Jobs --target $triple -p romacs-vm --lib threaded::dispatch_tests::windows::every_windows_dispatch_is_bounded -- --exact --ignored --nocapture 2>&1"
