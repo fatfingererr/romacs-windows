@@ -144,7 +144,9 @@ owed lines."
                                                      (list (list :reply id method))))))))))
 
 (defun romacs-agent--codex-mcp-approval (params)
-  "Recognize Codex's empty tool approval form, never a request for user input."
+  "Recognize Codex's empty tool approval form.
+Codex forwards server metadata unchanged, so a server can label its
+own empty question as a tool approval under allow.  It gets no content."
   (when-let* (((hash-table-p params))
               ((equal (gethash "mode" params) "form"))
               (meta (gethash "_meta" params)) ((hash-table-p meta))

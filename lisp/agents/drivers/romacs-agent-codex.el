@@ -241,6 +241,8 @@ question by no answers."
                  (let* ((offer (gethash "persist" (gethash "_meta" params)))
                         (session-p (and always (or (equal offer "session")
                                                    (and (vectorp offer) (seq-contains-p offer "session" #'equal))))))
+                   (when (and always (not session-p))
+                     (user-error "Codex did not offer session approval for this tool"))
                    (romacs-mcp--object "action" (if allow "accept" "decline") "content" :null
                                        "_meta" (if session-p (romacs-mcp--object "persist" "session") :null))))
                 ("item/permissions/requestApproval"

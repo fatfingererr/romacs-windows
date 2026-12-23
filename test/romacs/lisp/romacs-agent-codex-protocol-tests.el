@@ -19,7 +19,7 @@
       (let* (events (romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
         (pcase-dolist (`(,id ,persist ,choice ,scope)
                        '((1 "session" t nil) (2 "session" nil nil) (3 "session" (:always t) t)
-                         (4 ["session" "always"] (:always t) t) (5 "always" (:always t) nil)))
+                         (4 ["session" "always"] (:always t) t) (5 "always" t nil)))
           (out "id" id "method" "mcpServer/elicitation/request"
                "params" (romacs-agent-codex-protocol--form "form" persist))
           (let* ((handle (romacs-agent-codex-tests--asked events))
@@ -69,6 +69,22 @@
         (should (= (gethash "id" (last-written)) 2))
         (feed "in" (romacs-mcp--object "id" 3 "result" (romacs-mcp--object "action" "decline")))
         (should (equal (plist-get (car events) :behavior) "deny"))))))
+
+(ert-deftest romacs-agent-codex-mcp-unoffered-scope ()
+  (let ((romacs-agent-approval-policy 'ask) notes)
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (cl-letf (((symbol-function 'romacs-agent--note) (lambda (_ note) (push note notes))))
+        (out "id" 1 "method" "mcpServer/elicitation/request" "params" (romacs-agent-codex-protocol--form "form" :null))
+        (let ((request (car (romacs-agent-asks session))) (before (last-written)))
+          (should request)
+          (should-error (romacs-agent-respond session request '(:always t) nil 'user) :type 'user-error)
+          (should-not notes)
+          (should (eq (last-written) before))
+          (should (gethash request (romacs-agent-approvals session)))
+          (romacs-agent-respond session request t nil 'user)
+          (should (equal (gethash "scope" (car notes)) "once"))
+          (should (equal (gethash "action" (gethash "result" (last-written))) "accept")))))))
 
 (provide 'romacs-agent-codex-protocol-tests)
 ;;; romacs-agent-codex-protocol-tests.el ends here
