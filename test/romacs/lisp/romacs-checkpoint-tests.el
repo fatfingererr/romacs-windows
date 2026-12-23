@@ -580,12 +580,17 @@ knows; and an indirect buffer of it, edited."
   (should (plist-get (romacs-checkpoint--proc-info (emacs-pid)) :alive))
   ;; Windows's System process: another user's, its rules denying a look, alive.
   (when (eq system-type 'windows-nt) (should (plist-get (romacs-checkpoint--proc-info 4) :alive)))
-  ;; A number past what any process has does not stop the scan.
-  (rct--with
-    (with-file-modes #o700 (make-directory romacs-checkpoint-directory t))
-    (with-file-modes #o600
-      (write-region "x" nil (expand-file-name "checkpoint-99999999999-1.image" romacs-checkpoint-directory)))
-    (should (listp (romacs-checkpoint-stale)))))
+  ;; On Windows a number past 2^31 counts as alive, so its checkpoint
+  ;; is left alone and the scan goes on
+  ;; (`romacs-checkpoint--proc-info-windows').  Linux's
+  ;; `process-attributes' signals for it, as upstream's does.
+  (when (eq system-type 'windows-nt)
+    (rct--with
+      (with-file-modes #o700 (make-directory romacs-checkpoint-directory t))
+      (let ((file (expand-file-name "checkpoint-99999999999-1.image" romacs-checkpoint-directory)))
+        (with-file-modes #o600 (write-region "x" nil file))
+        (should (eq (romacs-checkpoint--file-status file) 'live))
+        (should-not (member file (romacs-checkpoint-stale)))))))
 
 (ert-deftest romacs-checkpoint-tests-a-failed-write-and-delete-stop-nothing ()
   (rct--with
