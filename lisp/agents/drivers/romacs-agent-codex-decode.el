@@ -135,18 +135,40 @@ owed lines."
          (event (unless secret (romacs-agent--codex-request-event handle wire))))
     (if event
         (list (append event (list :approval-wire wire)))
-      (append (when secret
-                (list (list :type 'status :text "Codex asked for a secret: answer it in Codex's own client")))
+      (append (cond (secret
+                     (list (list :type 'status :text "Codex asked for a secret: answer it in Codex's own client")))
+                    ((equal method "mcpServer/elicitation/request")
+                     (list (list :type 'status :text "Declined MCP request. Romacs supports only tool approvals."))))
               (list (list :type 'handshake
                           :state (list :owed (append (plist-get state :owed)
                                                      (list (list :reply id method))))))))))
+
+(defun romacs-agent--codex-mcp-approval (params)
+  "Recognize Codex's empty tool approval form, never a request for user input."
+  (when-let* (((hash-table-p params))
+              ((equal (gethash "mode" params) "form"))
+              (meta (gethash "_meta" params)) ((hash-table-p meta))
+              ((equal (gethash "codex_approval_kind" meta) "mcp_tool_call"))
+              ((not (eq (gethash "codex_requires_user_input" meta) t)))
+              (schema (gethash "requestedSchema" params)) ((hash-table-p schema))
+              ((equal (gethash "type" schema) "object"))
+              (fields (gethash "properties" schema)) ((hash-table-p fields))
+              ((zerop (hash-table-count fields)))
+              ((equal (gethash "required" schema []) []))
+              (server (gethash "serverName" params)) ((stringp server)) ((not (string-blank-p server)))
+              (tool (gethash "tool_name" meta)) ((stringp tool)) ((not (string-blank-p tool)))
+              (message (gethash "message" params)) ((stringp message)))
+    (list (format "mcp__%s__%s" server tool)
+          (or (romacs-agent--value (gethash "tool_params" meta)) (romacs-mcp--object))
+          (format "%s — %s" server message))))
 
 (defun romacs-agent--codex-request-event (id request)
   "Describe Codex REQUEST with handle ID, or nil if unsupported."
   (pcase-let* ((`(,_ ,method ,params) request)
                (user (equal method "item/tool/requestUserInput"))
-               (`(,tool ,input)
+               (`(,tool ,input ,description)
                 (pcase method
+                  ("mcpServer/elicitation/request" (romacs-agent--codex-mcp-approval params))
                   ("item/commandExecution/requestApproval"
                    (list "Bash" (romacs-mcp--object "command" (romacs-agent--value (gethash "command" params))
                                                    "cwd" (romacs-agent--value (gethash "cwd" params)))))
@@ -158,7 +180,7 @@ owed lines."
     (when tool
       (list :type 'approval :request-id id :tool tool :input input
             :questions (and user (romacs-agent--codex-questions params))
-            :user user :description (romacs-agent--value (gethash "reason" params))))))
+            :user user :description (or description (romacs-agent--value (gethash "reason" params)))))))
 
 (defun romacs-agent--codex-questions (params)
   "`item/tool/requestUserInput''s PARAMS as an `approval' event's
@@ -177,11 +199,13 @@ of the user's own too: Codex marks every one isOther."
   "Decode reply RESULT to approval ID with the ASKED input."
   (list (list :type 'answered :request-id id
               :answers (romacs-agent--codex-given-answers asked result)
-              :behavior (if (or (member (gethash "decision" result) '("accept" "acceptForSession"))
-                                (cl-some (lambda (key)
-                                           (let ((given (gethash key result)))
-                                             (and (hash-table-p given) (> (hash-table-count given) 0))))
-                                         '("permissions" "answers")))
+              :behavior (if (and (hash-table-p result)
+                                 (or (equal (gethash "action" result) "accept")
+                                     (member (gethash "decision" result) '("accept" "acceptForSession"))
+                                     (cl-some (lambda (key)
+                                                (let ((given (gethash key result)))
+                                                  (and (hash-table-p given) (> (hash-table-count given) 0))))
+                                              '("permissions" "answers"))))
                             "allow" "deny"))))
 
 (defun romacs-agent--codex-given-answers (params result)

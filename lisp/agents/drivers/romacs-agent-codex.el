@@ -237,6 +237,12 @@ question by no answers."
     (romacs-mcp--object
      "id" wire
      "result" (pcase method
+                ("mcpServer/elicitation/request"
+                 (let* ((offer (gethash "persist" (gethash "_meta" params)))
+                        (session-p (and always (or (equal offer "session")
+                                                   (and (vectorp offer) (seq-contains-p offer "session" #'equal))))))
+                   (romacs-mcp--object "action" (if allow "accept" "decline") "content" :null
+                                       "_meta" (if session-p (romacs-mcp--object "persist" "session") :null))))
                 ("item/permissions/requestApproval"
                  (romacs-mcp--object "permissions" (if allow (gethash "permissions" params) (romacs-mcp--object))
                                      "scope" (if always "session" "turn")))
