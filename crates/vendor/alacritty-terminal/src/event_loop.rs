@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -63,6 +64,8 @@ pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     drain_on_exit: bool,
     ref_test: bool,
     tap: Option<Box<dyn PtyTap<U>>>,
+    /// Romacs: the input bytes sent and not yet written to the PTY.
+    unwritten: Arc<AtomicUsize>,
 }
 
 impl<T, U> EventLoop<T, U>
@@ -90,6 +93,7 @@ where
             drain_on_exit,
             ref_test,
             tap: None,
+            unwritten: Arc::default(),
         })
     }
 
@@ -98,8 +102,14 @@ where
         self.tap = Some(tap);
     }
 
+    /// Romacs: count in UNWRITTEN the input bytes sent and not yet written to
+    /// the PTY, from the next [`Self::channel`] on.
+    pub fn set_unwritten(&mut self, unwritten: Arc<AtomicUsize>) {
+        self.unwritten = unwritten;
+    }
+
     pub fn channel(&self) -> EventLoopSender {
-        EventLoopSender { sender: self.tx.clone(), poller: self.poll.clone() }
+        EventLoopSender { sender: self.tx.clone(), poller: self.poll.clone(), unwritten: self.unwritten.clone() }
     }
 
     /// Drain the channel.
@@ -206,6 +216,7 @@ where
             if current.written == 0 {
                 if let Some(expected) = current.screen_gen {
                     if self.terminal.lock().screen_gen() != expected {
+                        self.unwritten.fetch_sub(current.source.len(), Ordering::AcqRel);
                         state.goto_next();
                         continue 'write_many;
                     }
@@ -218,6 +229,7 @@ where
                         break 'write_many;
                     },
                     Ok(n) => {
+                        self.unwritten.fetch_sub(n, Ordering::AcqRel);
                         current.advance(n);
                         if current.finished() {
                             state.goto_next();
@@ -354,6 +366,8 @@ where
 
             // The evented instances are not dropped here so deregister them explicitly.
             let _ = self.pty.deregister(&self.poll);
+            // Romacs: what was not written never will be.
+            self.unwritten.store(0, Ordering::Release);
 
             (self, state)
         })
@@ -426,12 +440,27 @@ impl std::error::Error for EventLoopSendError {
 pub struct EventLoopSender {
     sender: Sender<Msg>,
     poller: Arc<Poller>,
+    unwritten: Arc<AtomicUsize>,
 }
 
 impl EventLoopSender {
     pub fn send(&self, msg: Msg) -> Result<(), EventLoopSendError> {
-        self.sender.send(msg).map_err(EventLoopSendError::Send)?;
+        let input = match &msg {
+            Msg::Input(bytes) | Msg::InputIfScreenGen(_, bytes) => bytes.len(),
+            Msg::Resize(_) | Msg::Shutdown => 0,
+        };
+        self.unwritten.fetch_add(input, Ordering::AcqRel);
+        if let Err(error) = self.sender.send(msg) {
+            // The loop may have ended and zeroed the count meanwhile.
+            let _ = self.unwritten.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(input)));
+            return Err(EventLoopSendError::Send(error));
+        }
         self.poller.notify().map_err(EventLoopSendError::Io)
+    }
+
+    /// Romacs: the input bytes sent and not yet written to the PTY.
+    pub fn unwritten(&self) -> usize {
+        self.unwritten.load(Ordering::Acquire)
     }
 }
 

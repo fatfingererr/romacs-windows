@@ -310,6 +310,7 @@ impl Terminal {
         let mut event_loop = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| e.to_string())?;
         let sideband = sideband::Shared::default();
         event_loop.set_tap(Box::new(Tap::new(token, sideband.clone())));
+        #[cfg(windows)] event_loop.set_unwritten(side::unwritten());
         let channel = event_loop.channel();
         let handle = event_loop.spawn();
         let (done, finished) = mpsc::channel();
@@ -574,6 +575,7 @@ fn listen(id: u64, stream: UnixStream, wake: crossbeam_channel::Sender<Wake>) {
             loop {
                 match decoder.pop() {
                     Ok(Some(record)) => {
+                        #[cfg(windows)] let Some(record) = side::pace(id, &wake, record) else { continue };
                         if wake.send(Wake::Record(id, record, std::mem::take(&mut fds))).is_err() {
                             break 'read;
                         }

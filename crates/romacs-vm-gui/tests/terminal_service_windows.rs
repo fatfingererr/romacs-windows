@@ -394,6 +394,109 @@ fn many_keys_in_a_row_are_all_typed() {
     service.close(id).unwrap();
 }
 
+/// Lines of 1,024 bytes, each 1,020 letters, a three-byte character and a
+/// return, after LEAD letters: so a record's end falls inside a character.
+fn lines_of(lead: usize, lines: usize) -> Vec<u8> {
+    let line = format!("{}\u{5b57}\r", "a".repeat(1020));
+    ["b".repeat(lead), line.repeat(lines)].concat().into_bytes()
+}
+
+/// What the console has not taken waits, and no more than about 19 MiB of it
+/// (the editor's 8 MiB, and the helper's 10 MiB and the record its reader
+/// holds): a send past that is refused whole; room comes back only as the
+/// console takes input, the program reading none of it; and closing still
+/// ends the shell and what it runs (`commands.rs`, `helper_windows.rs`).
+#[test]
+fn input_for_a_program_that_reads_none_waits_bounded_and_is_refused_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let mut service = Service::new();
+    let (id, mut view) = shell_in(&mut service, "cmd", home.path(), 100, 30);
+    service.send(id, b"ping -n 600 127.0.0.1\r").unwrap();
+    view.wait(&mut service, id, "ping in the foreground", |view| !view.state.shell_foreground);
+    let mebibyte = lines_of(0, 1024);
+    let (mut taken, mut refused) = (0, None);
+    for _ in 0..64 {
+        match service.send(id, &mebibyte) {
+            Ok(()) => taken += 1,
+            Err(error) => { refused = Some(error); break; }
+        }
+    }
+    let refused = refused.unwrap_or_else(|| panic!("64 MiB taken by a program that reads nothing"));
+    assert!(refused.starts_with("Terminal input is full"), "{refused}");
+    assert!((8..=28).contains(&taken), "{taken} MiB taken before the refusal");
+    // Ping's lines still come: what is not input passes the input that waits.
+    let shown = view.text.matches("127.0.0.1").count();
+    soon("ping's output still shown", 30, || { view.pump(&mut service, id); view.text.matches("127.0.0.1").count() > shown });
+    // Once the helper is full, the editor's queue empties no faster than
+    // the console takes input: a fraction of a MiB a second.
+    let mut refill = || {
+        let later = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < later { view.pump(&mut service, id); std::thread::sleep(Duration::from_millis(50)); }
+        (0..32).take_while(|_| service.send(id, &mebibyte).is_ok()).count()
+    };
+    let filled = refill();
+    let again = refill();
+    assert!(again <= 4, "{again} MiB taken in 3 s, after {filled} more: the helper held none of it");
+    soon("room for another MiB", 90, || { view.pump(&mut service, id); service.send(id, &mebibyte).is_ok() });
+    service.close(id).unwrap();
+    soon("the shell and ping end", 30, || std::fs::remove_dir(home.path()).is_ok());
+}
+
+/// Two terminals pressed at once each keep their own bound, and both close.
+#[test]
+fn two_terminals_under_input_pressure_keep_apart() {
+    let homes = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut service = Service::new();
+    let mut ids = Vec::new();
+    for home in &homes {
+        let (id, mut view) = shell_in(&mut service, "cmd", home.path(), 100, 30);
+        service.send(id, b"ping -n 600 127.0.0.1\r").unwrap();
+        view.wait(&mut service, id, "ping in the foreground", |view| !view.state.shell_foreground);
+        ids.push(id);
+    }
+    let mebibyte = lines_of(0, 1024);
+    for &id in &ids {
+        let taken = (0..64).take_while(|_| service.send(id, &mebibyte).is_ok()).count();
+        assert!((8..=28).contains(&taken), "{taken} MiB taken by terminal {id}");
+    }
+    for &id in &ids {
+        service.close(id).unwrap();
+    }
+    for home in &homes {
+        soon("each shell and its ping end", 30, || std::fs::remove_dir(home.path()).is_ok());
+    }
+}
+
+/// Input held back for a console that lags arrives whole and in order, a
+/// character split between two records among it.
+#[test]
+fn input_held_back_arrives_whole_and_in_order() {
+    let home = tempfile::tempdir().unwrap();
+    let mut service = Service::new();
+    let (id, mut view) = shell_in(&mut service, "cmd", home.path(), 200, 30);
+    let count = "[Console]::InputEncoding=[Text.Encoding]::UTF8; $n=0; $k=0; \
+                 while (($l=[Console]::In.ReadLine()) -ne 'END') { $n+=$l.Length; $k+=$l.Split([char]0x5B57).Count-1 }; 'GOT '+$n+' '+$k";
+    service.send(id, format!("powershell -NoProfile -Command \"{count}\"\r").as_bytes()).unwrap();
+    view.wait(&mut service, id, "powershell in the foreground", |view| !view.state.shell_foreground);
+    std::thread::sleep(Duration::from_secs(2));
+    // Four sends of 1.5 MiB: more than the helper holds, each split in two records.
+    let send = lines_of(2, 1536);
+    for _ in 0..4 {
+        soon("room for the next send", 120, || { view.pump(&mut service, id); service.send(id, &send).is_ok() });
+    }
+    service.send(id, b"END\r").unwrap();
+    let text = String::from_utf8(send).unwrap();
+    let chars: usize = text.split('\r').map(|line| line.chars().count()).sum();
+    let expected = format!("GOT {} {}", 4 * chars, 4 * 1536);
+    let deadline = Instant::now() + Duration::from_secs(240);
+    while !view.text.lines().any(|line| line.trim_end() == expected) {
+        assert!(Instant::now() < deadline, "{expected}: {:?}", &view.text[view.text.floor_char_boundary(view.text.len().saturating_sub(300))..]);
+        view.pump(&mut service, id);
+        let _ = service.ready().recv_timeout(Duration::from_millis(50));
+    }
+    service.close(id).unwrap();
+}
+
 /// One whose editor speaks no version it knows ends, though nobody lets go of it.
 #[test]
 fn a_helper_that_agrees_with_no_one_ends() {

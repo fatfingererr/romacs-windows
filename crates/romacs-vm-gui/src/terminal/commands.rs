@@ -4,6 +4,7 @@
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, TrySendError, bounded};
@@ -27,6 +28,11 @@ const EXITED: &str = "Terminal session has exited";
 const INLINE_KEY_BYTES: usize = 64;
 const MAX_INPUT_CHUNK: usize = 1 << 20;
 const MAX_RECORD_PAYLOAD: usize = 15 << 20;
+/// Windows: the most input bytes waiting for the helper before a send is
+/// refused whole, nothing of it queued: the helper takes no more while its
+/// console lags (`HELD_INPUT`, `helper_windows.rs`). Unix keeps upstream's
+/// queue, of a number of sends.
+const MAX_QUEUED_INPUT: Option<usize> = if cfg!(windows) { Some(8 << 20) } else { None };
 
 fn packet(kind: u16, payload: &[u8]) -> Vec<u8> {
     let mut wire = Vec::new();
@@ -38,6 +44,16 @@ enum Command {
     Record(u16, Vec<u8>),
     #[cfg(unix)]
     Flush,
+}
+
+impl Command {
+    /// The input bytes it holds, as [`Commands::reserve`] counted them.
+    fn input_len(&self) -> usize {
+        match self {
+            Command::Record(kind::INPUT | kind::INPUT_GEN, bytes) => bytes.len(),
+            _ => 0,
+        }
+    }
 }
 
 struct Wire {
@@ -91,6 +107,8 @@ pub(crate) struct Commands {
     input: Sender<Command>,
     control: Sender<Command>,
     wire: Arc<(Mutex<WireState>, Condvar)>,
+    /// Input bytes queued and not yet written to the helper.
+    queued: Arc<AtomicUsize>,
 }
 
 impl Commands {
@@ -99,16 +117,16 @@ impl Commands {
         let (input, keys) = bounded(if cfg!(windows) { 1024 } else { 64 });
         let (control, updates) = bounded(4);
         let wire = Arc::new((Mutex::new(state), Condvar::new()));
-        (Self { input, control, wire }, keys, updates)
+        (Self { input, control, wire, queued: Arc::default() }, keys, updates)
     }
 
     /// Start a command writer waiting for [`Self::connect`] or [`Self::fail`].
     pub(crate) fn start_pending(id: u64) -> std::io::Result<Self> {
         let (commands, keys, updates) = Self::channels(WireState::Pending);
-        let wire = Arc::clone(&commands.wire);
+        let (wire, queued) = (Arc::clone(&commands.wire), Arc::clone(&commands.queued));
         std::thread::Builder::new().name(format!("term-send-{id}")).spawn(move || {
             if wait_connected(&wire) {
-                drain(&wire.0, &keys, &updates);
+                drain(&wire.0, &keys, &updates, &queued);
             }
             let mut guard = wire.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let WireState::Connected(w) = &*guard {
@@ -142,7 +160,7 @@ impl Commands {
             if bytes.len() <= INLINE_KEY_BYTES && self.try_key(kind, &bytes)? {
                 return Ok(());
             }
-            return queue(&self.input, Command::Record(kind, bytes));
+            return self.queue_input(kind, bytes);
         }
         if kind == kind::INPUT_GEN {
             if bytes.len() < 8 {
@@ -151,7 +169,7 @@ impl Commands {
             if bytes.len() <= INLINE_KEY_BYTES + 8 && self.try_key(kind, &bytes)? {
                 return Ok(());
             }
-            return queue(&self.input, Command::Record(kind, bytes));
+            return self.queue_input(kind, bytes);
         }
         if bytes.len() > MAX_RECORD_PAYLOAD {
             return Err("Terminal command payload exceeds record limit".into());
@@ -161,6 +179,32 @@ impl Commands {
             _ => &self.input,
         };
         queue(tx, Command::Record(kind, bytes))
+    }
+
+    /// Queue input BYTES of KIND whole, or refuse them whole when more than
+    /// [`MAX_QUEUED_INPUT`] would wait.
+    fn queue_input(&self, kind: u16, bytes: Vec<u8>) -> Result<(), String> {
+        let size = bytes.len();
+        self.reserve(size)?;
+        queue(&self.input, Command::Record(kind, bytes)).inspect_err(|_| {
+            self.queued.fetch_sub(size, Ordering::AcqRel);
+        })
+    }
+
+    /// Count SIZE more bytes waiting, or say why they may not wait: more than
+    /// a terminal takes at once, a writer that ended, or a full queue.
+    fn reserve(&self, size: usize) -> Result<(), String> {
+        if let Some(most) = MAX_QUEUED_INPUT.filter(|most| size > *most) {
+            return Err(format!("Terminal input of {size} bytes is more than a terminal takes at once ({most})"));
+        }
+        self.queued
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |queued| queued.checked_add(size).filter(|total| MAX_QUEUED_INPUT.is_none_or(|most| *total <= most)))
+            .map(drop)
+            .map_err(|queued| {
+                // Never waits: the writer holds the wire while it writes.
+                let ended = matches!(self.wire.0.try_lock().as_deref(), Ok(WireState::Closed));
+                if ended { EXITED.into() } else { format!("Terminal input is full: {queued} bytes wait for the terminal's program, so none of these {size} were sent") }
+            })
     }
 
     /// Windows: a pipe has no write that never waits, so each key goes by the writer's thread.
@@ -202,7 +246,7 @@ fn wait_connected(wire: &(Mutex<WireState>, Condvar)) -> bool {
     matches!(*guard, WireState::Connected(_))
 }
 
-fn drain(wire: &Mutex<WireState>, keys: &Receiver<Command>, updates: &Receiver<Command>) {
+fn drain(wire: &Mutex<WireState>, keys: &Receiver<Command>, updates: &Receiver<Command>, queued: &AtomicUsize) {
     let mut ready = Select::new_biased();
     ready.recv(updates);
     ready.recv(keys);
@@ -215,7 +259,14 @@ fn drain(wire: &Mutex<WireState>, keys: &Receiver<Command>, updates: &Receiver<C
             command = keys.try_recv();
         }
         match command {
-            Ok(command) => if !matches!(w.write(command), Ok(true)) { break },
+            Ok(command) => {
+                let input = command.input_len();
+                let written = w.write(command);
+                queued.fetch_sub(input, Ordering::AcqRel);
+                if !matches!(written, Ok(true)) {
+                    break;
+                }
+            }
             Err(TryRecvError::Empty) => {}
             _ => break,
         }
@@ -269,7 +320,9 @@ mod tests {
         peer.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let commands = Commands::start_pending(2).unwrap();
         commands.connect(stream);
-        let total = 17 << 20;
+        // Windows waits no more than MAX_QUEUED_INPUT, so no send is past a
+        // record's payload: one of the bound itself is chunked as well.
+        let total = MAX_QUEUED_INPUT.map_or(17 << 20, |most| most.min(17 << 20));
         let big = vec![b'x'; total];
         let reader = std::thread::spawn(move || {
             let mut decoder = romacs_record::Decoder::default();
@@ -292,6 +345,50 @@ mod tests {
         let (received, chunks) = reader.join().unwrap();
         commands.send(kind::CLOSE, vec![]).unwrap();
         assert_eq!(received, total);
-        assert!(chunks >= 17, "expected >= 17 bounded chunks, got {chunks}");
+        assert!(chunks >= total >> 20, "expected >= {} bounded chunks, got {chunks}", total >> 20);
+    }
+
+    /// Windows: past the bound a send is refused whole, and what was written
+    /// gives its room back.
+    #[cfg(windows)]
+    #[test]
+    fn input_past_the_bound_is_refused_whole_until_written() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let commands = Commands::start_pending(3).unwrap();
+        commands.connect(stream);
+        let mut text = vec![b'a'; (6 << 20) - 3];
+        text.extend_from_slice("\u{5b57}".as_bytes());
+        commands.send(kind::INPUT, text.clone()).unwrap();
+        let refused = commands.send(kind::INPUT, vec![b'b'; 3 << 20]).unwrap_err();
+        assert!(refused.starts_with("Terminal input is full"), "{refused}");
+        let too_big = commands.send(kind::INPUT, vec![b'b'; (8 << 20) + 1]).unwrap_err();
+        assert!(too_big.contains("more than a terminal takes at once"), "{too_big}");
+        commands.send(kind::INPUT, vec![b'c'; 2 << 20]).unwrap();
+        assert!(commands.send(kind::INPUT_GEN, vec![0; 9]).is_err(), "nothing waits past the bound");
+        let mut decoder = romacs_record::Decoder::default();
+        let (mut buf, mut got) = (vec![0u8; 64 << 10], Vec::new());
+        while got.len() < 8 << 20 {
+            let n = peer.read(&mut buf).unwrap();
+            assert!(n > 0, "EOF after {} bytes", got.len());
+            decoder.push(&buf[..n]);
+            while let Ok(Some(record)) = decoder.pop() {
+                got.extend_from_slice(&record.payload);
+            }
+        }
+        assert_eq!(&got[..6 << 20], &text[..], "the first send whole, its last character too");
+        assert!(got[6 << 20..].iter().all(|&byte| byte == b'c'), "the refused send left nothing");
+        let start = std::time::Instant::now();
+        while commands.queued.load(Ordering::Acquire) != 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the room never came back");
+            std::thread::yield_now();
+        }
+        commands.send(kind::INPUT, vec![b'd'; 8 << 20]).unwrap();
+        // The helper gone during input: its end is said, never a full queue.
+        drop(peer);
+        let start = std::time::Instant::now();
+        while commands.send(kind::INPUT, vec![b'e'; 1 << 20]).err().as_deref() != Some(EXITED) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the helper's end was not said");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }

@@ -2,16 +2,102 @@
 //! stands for, and the shell's end. The pseudoconsole itself is Alacritty's
 //! (`alacritty_terminal::tty::windows`).
 use super::{Terminal, Wake, serve};
-use crate::terminal::pipes_windows::Stream;
+use crate::terminal::{pipes_windows::Stream, proto::kind};
 use alacritty_terminal::event_loop::Msg;
+use romacs_record::record::Record;
 use std::io::Read;
 use std::path::{Path, PathBuf, absolute};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 
 /// How a file begins that holds a command to run, where Unix has a script
 /// for /bin/sh (`romacs-term--command-script`): the program and its arguments
 /// follow, a NUL between each two, so no shell reads them.
 const COMMAND: &[u8] = b"#!romacs-term-command\n";
+
+/// The most of its input the terminal may have still to write to the console
+/// before the next input waits for it in the pacer (`pace`). The console host
+/// takes what it is given whether the program reads or not, so a wait ends.
+const HELD_INPUT: usize = 2 << 20;
+
+/// The most input waiting in the pacer before the conversation's reader
+/// waits too, and the rest behind it in the editor's bounded queue
+/// (`commands.rs`): more than one send the editor takes, so one send never
+/// makes the reader wait.
+const PACED_INPUT: usize = 8 << 20;
+
+/// The longest one input waits for the console: then it goes, so a console
+/// that takes no more slows the terminal's input and never stops it.
+const HOLD_AT_MOST: Duration = Duration::from_secs(10);
+
+/// The terminal's input given its event loop and not yet written to the
+/// console (`EventLoop::set_unwritten`): a helper has one terminal.
+static UNWRITTEN: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Arc::default);
+
+/// The conversation's pacer, started with its first input: a helper has one
+/// conversation (`run`).
+static PACER: OnceLock<Pacer> = OnceLock::new();
+
+/// Input waiting for the console, which a thread of its own hands on in order,
+/// and how many bytes of it wait.
+struct Pacer {
+    input: crossbeam_channel::Sender<Record>,
+    waiting: Arc<AtomicUsize>,
+}
+
+/// What the event loop counts its unwritten input in.
+pub(super) fn unwritten() -> Arc<AtomicUsize> {
+    Arc::clone(&UNWRITTEN)
+}
+
+/// RECORD when it goes on now: anything but input, which so overtakes the
+/// input that waits, as a resize or a hang-up overtakes a terminal's unread
+/// input. Input goes by the pacer, in order, while the console has no more
+/// than [`HELD_INPUT`] of it to take; while more than [`PACED_INPUT`] of it
+/// waits there, the conversation's reader (the caller, ID's on WAKE) waits.
+pub(super) fn pace(id: u64, wake: &crossbeam_channel::Sender<Wake>, record: Record) -> Option<Record> {
+    if record.kind != kind::INPUT && record.kind != kind::INPUT_GEN {
+        return Some(record);
+    }
+    let pacer = PACER.get_or_init(|| Pacer::start(id, wake.clone(), unwritten()));
+    let size = record.payload.len();
+    loop {
+        let waiting = pacer.waiting.load(Ordering::Acquire);
+        if waiting == 0 || waiting.saturating_add(size) <= PACED_INPUT {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pacer.waiting.fetch_add(size, Ordering::AcqRel);
+    let _ = pacer.input.send(record);
+    None
+}
+
+impl Pacer {
+    /// Hand ID's input on to WAKE, each while UNWRITTEN is no more than
+    /// [`HELD_INPUT`], or [`HOLD_AT_MOST`] after it came.
+    fn start(id: u64, wake: crossbeam_channel::Sender<Wake>, unwritten: Arc<AtomicUsize>) -> Self {
+        let (input, records) = crossbeam_channel::unbounded::<Record>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let paced = Arc::clone(&waiting);
+        std::thread::spawn(move || {
+            for record in records {
+                let deadline = Instant::now() + HOLD_AT_MOST;
+                while unwritten.load(Ordering::Acquire) > HELD_INPUT && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let size = record.payload.len();
+                let gone = wake.send(Wake::Record(id, record, Vec::new())).is_err();
+                paced.fetch_sub(size, Ordering::AcqRel);
+                if gone {
+                    break;
+                }
+            }
+        });
+        Self { input, waiting }
+    }
+}
 
 /// Run a helper for SHELL (empty for the user's command prompt) until closed.
 ///
@@ -94,6 +180,25 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Input waits, in order, while the console has more than HELD_INPUT of
+    /// it to take; what is not input goes on at once. The one test of the
+    /// helper's pacer, which is the process's.
+    #[test]
+    fn input_waits_in_order_for_the_console_and_nothing_else_does() {
+        let (wake, woken) = crossbeam_channel::unbounded();
+        let record = |kind, byte: u8| Record { seq: 0, class: crate::terminal::proto::CLASS, kind, payload: vec![byte] };
+        UNWRITTEN.store(HELD_INPUT + 1, Ordering::Release);
+        assert!(pace(7, &wake, record(kind::INPUT, 1)).is_none());
+        assert!(pace(7, &wake, record(kind::INPUT_GEN, 2)).is_none());
+        assert!(pace(7, &wake, record(kind::ACK, 3)).is_some(), "an acknowledgment waited");
+        assert!(woken.recv_timeout(Duration::from_millis(300)).is_err(), "input went while the console lagged");
+        UNWRITTEN.store(HELD_INPUT, Ordering::Release);
+        for byte in [1, 2] {
+            let Ok(Wake::Record(7, came, _)) = woken.recv_timeout(Duration::from_secs(5)) else { panic!("input {byte} did not come") };
+            assert_eq!(came.payload, [byte], "input out of order");
+        }
+    }
 
     #[test]
     fn a_shell_is_found_by_path_or_on_path_and_never_in_the_folder() {
