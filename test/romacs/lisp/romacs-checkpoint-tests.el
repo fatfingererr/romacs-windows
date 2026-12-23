@@ -79,6 +79,36 @@ it; that checkpoint, which this session no longer owns."
   (with-current-buffer buffer (set-buffer-modified-p nil))
   (kill-buffer buffer))
 
+(defun rct--loosen (path modes)
+  "Give PATH MODES, letting others in.  On Windows, where a file mode
+never opens a private file to others, by a rule for them (`icacls'):
+Everyone may read when MODES lets others in, else Users may write."
+  (if (not (eq system-type 'windows-nt))
+      (set-file-modes path modes)
+    (should (eql 0 (call-process "icacls" nil nil nil (directory-file-name path) "/grant"
+                                 (if (zerop (logand modes #o007)) "*S-1-5-32-545:(W)" "*S-1-1-0:(R)"))))))
+
+(defun rct--tighten (path modes)
+  "Give PATH MODES, private again; on Windows by taking back the rules
+`rct--loosen' gave."
+  (if (not (eq system-type 'windows-nt))
+      (set-file-modes path modes)
+    (dolist (sid '("*S-1-1-0" "*S-1-5-32-545"))
+      (should (eql 0 (call-process "icacls" nil nil nil (directory-file-name path) "/remove:g" sid))))))
+
+(defvar rct--live nil "The child `rct--live-pid' keeps asleep, on Windows.")
+
+(defun rct--live-pid ()
+  "A live process's number, not this one's: init on Unix; on Windows,
+which has no pid 1, a child that sleeps two minutes, the same one each
+time it is asked while it lives."
+  (cond ((not (eq system-type 'windows-nt)) 1)
+        ((process-live-p rct--live) (process-id rct--live))
+        (t (setq rct--live (make-process :name "rct-live" :noquery t
+                                         :command (list (expand-file-name invocation-name invocation-directory)
+                                                        "-Q" "--batch" "--eval" "(sleep-for 120)")))
+           (process-id rct--live))))
+
 (defun rct--directory-files ()
   "The files in the checkpoint directory."
   (and (file-directory-p romacs-checkpoint-directory)
@@ -164,12 +194,14 @@ it; that checkpoint, which this session no longer owns."
                  '(44 3 t "ab12")))
   (should-not (romacs-checkpoint--parse-header "ROMACS-SESSION 1\nFORM 3 1 ab12\nBLOB 2 0"))
   (should-not (romacs-checkpoint--parse-header "ROMACS-SESSION 2\nFORM 3 1 ab12\n\n(1)"))
-  (let ((user (user-uid)))
+  (let ((user (romacs-user-id)))
     (should (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700 user t))
     (dolist (modes '(#o720 #o777 #o701))
       (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) modes user t)))
     (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700 user nil))
-    (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700 (1+ user) t))))
+    ;; Another user: the next number on Unix, another SID on Windows.
+    (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700
+                                                    (if (numberp user) (1+ user) (concat user "1")) t))))
 
 ;;;; Writing
 
@@ -502,13 +534,84 @@ knows; and an indirect buffer of it, edited."
   (rct--with
     (rct--text "rct-draft" "text")
     (cl-letf (((symbol-function 'romacs-checkpoint--meta)
-               (lambda () (list :version 1 :pid 1 :host (system-name) :boot-id (romacs-checkpoint--boot-id)))))
+               (lambda () (list :version 1 :pid (rct--live-pid) :host (system-name) :boot-id (romacs-checkpoint--boot-id)))))
       (rename-file (plist-get (romacs-checkpoint-now) :file)
-                   (expand-file-name "checkpoint-1-1.image" romacs-checkpoint-directory)))
+                   (expand-file-name (format "checkpoint-%d-1.image" (rct--live-pid)) romacs-checkpoint-directory)))
     (setq romacs-checkpoint--file nil romacs-checkpoint--last-signature nil)
     (should-not (romacs-checkpoint-stale))
     (should-not (romacs-checkpoint-recover))
     (should (= (length (rct--directory-files)) 1))))
+
+(ert-deftest romacs-checkpoint-tests-a-live-sessions-checkpoint-waits ()
+  ;; Listed as waiting for its process, whose number names it; and the
+  ;; token after the number is read from the name.
+  (should (equal (romacs-checkpoint--name-token "claiming-7-t1r2-checkpoint-9-99.image") "t1r2"))
+  (should-not (romacs-checkpoint--name-token "session.image"))
+  (rct--with
+    (rct--text "rct-draft" "text")
+    (cl-letf (((symbol-function 'romacs-checkpoint--meta)
+               (lambda () (list :version 1 :pid (rct--live-pid) :host (system-name) :boot-id (romacs-checkpoint--boot-id)))))
+      (rename-file (plist-get (romacs-checkpoint-now) :file)
+                   (expand-file-name (format "checkpoint-%d-1.image" (rct--live-pid)) romacs-checkpoint-directory)))
+    (setq romacs-checkpoint--file nil romacs-checkpoint--last-signature nil)
+    (should (equal (mapcar #'cadr (romacs-checkpoint-waiting)) (list (rct--live-pid))))))
+
+(ert-deftest romacs-checkpoint-tests-this-pid-with-another-token ()
+  ;; A checkpoint named with this process's number and another token is an
+  ;; earlier process's of the number, so dead; on another host, foreign.
+  (should (eq (romacs-checkpoint--owner-status '(:pid 7 :host "h") 7 nil "h" '(:alive t) t) 'dead))
+  (should (eq (romacs-checkpoint--owner-status '(:pid 7 :host "h") 7 nil "h" '(:alive t) nil) 'self))
+  (should (eq (romacs-checkpoint--owner-status '(:pid 7 :host "other") 7 nil "h" '(:alive t) t) 'foreign))
+  (rct--with
+    (rct--text "rct-notes" "notes typed")
+    (romacs-checkpoint--own)
+    (let* ((own (plist-get (romacs-checkpoint-now) :file))
+           (earlier (expand-file-name (format "checkpoint-%d-earlier.image" (emacs-pid)) romacs-checkpoint-directory)))
+      (should (eq (romacs-checkpoint--file-status own) 'self))
+      (copy-file own earlier)
+      (should (eq (romacs-checkpoint--file-status earlier) 'dead))
+      (should (member earlier (romacs-checkpoint-stale)))
+      ;; The same on another host is never taken.
+      (cl-letf (((symbol-function 'system-name) (lambda () "another-host")))
+        (should (eq (romacs-checkpoint--file-status earlier) 'foreign))))))
+
+(ert-deftest romacs-checkpoint-tests-liveness-of-a-number ()
+  (should-not (plist-get (romacs-checkpoint--proc-info rct--dead-pid) :alive))
+  (should (plist-get (romacs-checkpoint--proc-info (emacs-pid)) :alive))
+  ;; Windows's System process: another user's, its rules denying a look, alive.
+  (when (eq system-type 'windows-nt) (should (plist-get (romacs-checkpoint--proc-info 4) :alive)))
+  ;; A number past what any process has does not stop the scan.
+  (rct--with
+    (with-file-modes #o700 (make-directory romacs-checkpoint-directory t))
+    (with-file-modes #o600
+      (write-region "x" nil (expand-file-name "checkpoint-99999999999-1.image" romacs-checkpoint-directory)))
+    (should (listp (romacs-checkpoint-stale)))))
+
+(ert-deftest romacs-checkpoint-tests-a-failed-write-and-delete-stop-nothing ()
+  (rct--with
+    (rct--text "rct-notes" "notes typed")
+    (romacs-checkpoint--own)
+    ;; A failure after the image took its name: the file is kept track of.
+    (cl-letf* ((real (symbol-function 'romacs-checkpoint--write-image))
+               ((symbol-function 'romacs-checkpoint--write-image)
+                (lambda (file scan) (funcall real file scan) (signal 'file-error (list "Syncing" "injected")))))
+      (should-error (romacs-checkpoint-now) :type 'file-error))
+    (should romacs-checkpoint--file)
+    (should (file-exists-p romacs-checkpoint--file))
+    (should-not romacs-checkpoint--last-signature)
+    ;; The next attempt writes it again.
+    (should (eq (plist-get (romacs-checkpoint-now) :status) 'written))
+    ;; A delete another program refuses is said, never an error, and the
+    ;; file stays this session's: the next try deletes it.
+    (let ((warned nil) (file romacs-checkpoint--file))
+      (cl-letf (((symbol-function 'delete-file) (lambda (&rest _) (signal 'file-error (list "Removing" "held open"))))
+                ((symbol-function 'display-warning) (lambda (_type message &rest _) (setq warned message))))
+        (romacs-checkpoint--clear))
+      (should (string-search "not deleted" warned))
+      (should (equal romacs-checkpoint--file file))
+      (romacs-checkpoint--clear)
+      (should-not romacs-checkpoint--file)
+      (should-not (file-exists-p file)))))
 
 (ert-deftest romacs-checkpoint-tests-an-unreadable-checkpoint-stays ()
   (rct--with
@@ -829,7 +932,7 @@ knows; and an indirect buffer of it, edited."
     (rct--text "rct-draft" "text")
     (dolist (modes '(#o777 #o720))
       (make-directory romacs-checkpoint-directory t)
-      (set-file-modes romacs-checkpoint-directory modes)
+      (rct--loosen romacs-checkpoint-directory modes)
       (should-error (romacs-checkpoint-now))
       (write-region "x" nil (expand-file-name (format "checkpoint-%d-1.image" rct--dead-pid) romacs-checkpoint-directory))
       (let ((warned nil))
@@ -849,12 +952,12 @@ knows; and an indirect buffer of it, edited."
     (rct--text "rct-notes" "notes typed")
     (let ((old (rct--crash)))
       (rct--forget (get-buffer "rct-notes"))
-      (set-file-modes old #o644)
+      (rct--loosen old #o644)
       (should-not (romacs-checkpoint-stale))
       (should-not (romacs-checkpoint--claim old))
       (should (eq (romacs-checkpoint--file-status old) 'untrusted))
       ;; Nor is a symlink to a private one.
-      (set-file-modes old #o600)
+      (rct--tighten old #o600)
       (let ((elsewhere (expand-file-name "elsewhere.image" rct-root)))
         (rename-file old elsewhere)
         (make-symbolic-link elsewhere old)

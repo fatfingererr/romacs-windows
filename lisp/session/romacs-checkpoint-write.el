@@ -127,10 +127,11 @@ were left: an undo list kept to LIMIT.  A nil LIMIT keeps all."
   "Non-nil when ATTRS, `file-attributes' of a path not followed through a
 symlink, and MODES, its permission bits, say a private one of user UID:
 a directory when EXPECT-DIR, else a regular file, owned by UID, with no
-permission for group or others."
+permission for group or others.  UID is `romacs-user-id''s: a number on
+Unix, a SID's text on Windows, whose modes its access rules give."
   (and attrs (integerp modes)
        (eq (file-attribute-type attrs) (and expect-dir t))
-       (eql (file-attribute-user-id attrs) uid)
+       (equal (file-attribute-user-id attrs) uid)
        (zerop (logand modes #o077))))
 
 (defun romacs-checkpoint--parse-stat (text)
@@ -184,7 +185,7 @@ regular file, no symlink (`romacs-checkpoint--private-attrs-p')."
   (let ((name (directory-file-name path)))
     (and (not (file-symlink-p name))
          (romacs-checkpoint--private-attrs-p (file-attributes name) (file-modes name 'nofollow)
-                                             (user-uid) expect-dir))))
+                                             (romacs-user-id) expect-dir))))
 
 (defun romacs-checkpoint--trusted-dir-p (directory)
   "Non-nil when DIRECTORY is this user's own, private and no symlink."
@@ -324,11 +325,17 @@ buffers it holds."
     (mapcar (lambda (record) (plist-get record :id)) (plist-get form :buffers))))
 
 (defun romacs-checkpoint--clear ()
-  "Delete this session's checkpoint, if it has one."
+  "Delete this session's checkpoint, if it has one.  One another program
+holds open (Windows) is said and kept as this session's, so the next
+checkpoint or the exit deletes it, never an error that would stop an exit."
   (romacs-checkpoint--own)
   (when romacs-checkpoint--file
-    (ignore-error file-missing (delete-file romacs-checkpoint--file))
-    (setq romacs-checkpoint--file nil))
+    (condition-case err
+        (progn (delete-file romacs-checkpoint--file) (setq romacs-checkpoint--file nil))
+      (file-missing (setq romacs-checkpoint--file nil))
+      (file-error (display-warning 'romacs-checkpoint
+                                   (format "Checkpoint %s not deleted yet: %s" romacs-checkpoint--file
+                                           (error-message-string err))))))
   (setq romacs-checkpoint--last-signature nil romacs-checkpoint--last-ids nil))
 
 ;;;###autoload
@@ -349,7 +356,13 @@ disk holds."
     (pcase action
       ('clear (romacs-checkpoint--clear) (list :status 'cleared :file nil :buffers 0 :ids nil))
       ('skip (list :status 'skipped :file romacs-checkpoint--file :buffers count :ids romacs-checkpoint--last-ids))
-      (_ (let* ((file (romacs-checkpoint--own-file)) (ids (romacs-checkpoint--write-image file scan)))
+      (_ (let* ((file (romacs-checkpoint--own-file))
+                (ids (condition-case err (romacs-checkpoint--write-image file scan)
+                       ;; Its name may hold a whole checkpoint (a failure after
+                       ;; the rename): kept track of, so that an exit deletes
+                       ;; it; the signature unchanged, so the next one writes.
+                       (error (when (file-exists-p file) (setq romacs-checkpoint--file file))
+                              (signal (car err) (cdr err))))))
            (setq romacs-checkpoint--file file romacs-checkpoint--last-signature signature
                  romacs-checkpoint--last-ids ids)
            (list :status 'written :file file :buffers count :ids ids))))))

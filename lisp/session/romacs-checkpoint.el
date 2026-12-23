@@ -50,19 +50,22 @@ session it carries is not a crash's, and no checkpoint is recovered at start.")
 
 ;;;; Whose checkpoint
 
-(defun romacs-checkpoint--owner-status (meta self-pid self-boot-id self-host proc-info)
+(defun romacs-checkpoint--owner-status (meta self-pid self-boot-id self-host proc-info &optional other-token)
   "Whether checkpoint META's process is `self', `live', `dead' or `foreign'.
 SELF-PID, SELF-BOOT-ID and SELF-HOST are this session's; PROC-INFO is
 \(:alive FLAG :zombie FLAG :proc-start TICKS) of META's pid here.  Another
 host's checkpoint is foreign; one from before a reboot, or whose process
-is gone, a zombie, or another process by now with its pid, is dead."
+is gone, a zombie, or another process by now with its pid, is dead.
+OTHER-TOKEN non-nil says its name's token is not this process's: with
+this process's pid, on this host, an earlier process of the number, which
+only a dead one can be (Windows tells no start time)."
   (let ((host (plist-get meta :host)) (boot (plist-get meta :boot-id))
         (start (plist-get meta :proc-start)) (live-start (plist-get proc-info :proc-start)))
     (cond ((and host self-host (not (equal host self-host))) 'foreign)
           ((and boot self-boot-id (not (equal boot self-boot-id))) 'dead)
           ((or (not (plist-get proc-info :alive)) (plist-get proc-info :zombie)) 'dead)
           ((and start live-start (not (equal start live-start))) 'dead)
-          ((eql (plist-get meta :pid) self-pid) 'self)
+          ((eql (plist-get meta :pid) self-pid) (if other-token 'dead 'self))
           (t 'live))))
 
 (defun romacs-checkpoint--valid-modtime-p (time)
@@ -102,6 +105,11 @@ the checkpoint's text's; else `conflict-beside'."
             :proc-start (and (string-match-p "\\`[0-9]+\\'" token) token)
             :claiming (equal (match-string 1 name) "claiming")))))
 
+(defun romacs-checkpoint--name-token (name)
+  "The token after the process number in checkpoint file NAME, or nil."
+  (and (string-match "\\`\\(checkpoint\\|claiming\\)-[0-9]+-\\([^-.]+\\)[-.]" name)
+       (match-string 2 name)))
+
 (defun romacs-checkpoint--original-name (name)
   "NAME, a checkpoint's file name, without the claims made on it."
   (replace-regexp-in-string "\\`\\(claiming-[0-9]+-[^-]+-\\)+" "" name))
@@ -113,6 +121,18 @@ the checkpoint's text's; else `conflict-beside'."
          (state (if stat (plist-get stat :state)
                   (alist-get 'state (and (natnump pid) (process-attributes pid))))))
     (list :alive (and state t) :zombie (equal state "Z") :proc-start (plist-get stat :start))))
+
+(defun romacs-checkpoint--proc-info-windows (pid)
+  "`romacs-checkpoint--proc-info' on Windows, which has no /proc and lists
+no processes: PID is asked of its number alone (signal 0, as the agents
+ask).  A number given again counts as alive and its start is not known,
+so a checkpoint waits until that number is free; a number no process can
+have counts as alive too, so nothing is taken on it."
+  (list :alive (or (not (and (natnump pid) (< 0 pid #x80000000))) (eql (signal-process pid 0) 0))
+        :zombie nil :proc-start nil))
+
+(when (eq system-type 'windows-nt)
+  (defalias 'romacs-checkpoint--proc-info #'romacs-checkpoint--proc-info-windows))
 
 (defun romacs-checkpoint--parse-header (bytes)
   "Where the form of the session image whose first BYTES, a unibyte string,
@@ -166,7 +186,12 @@ process its name names, alive, decides unread
 \(`romacs-checkpoint--live-by-name'); a claim is its claimer's, on the
 checkpoint's host."
   (let ((owner (romacs-checkpoint--name-owner (file-name-nondirectory file))))
+    (romacs-checkpoint--own)
     (cond ((not (romacs-checkpoint--trusted-file-p file)) 'untrusted)
+          ;; This process's number and token: this process, from the name.
+          ((and (eql (plist-get owner :pid) (emacs-pid))
+                (equal (romacs-checkpoint--name-token (file-name-nondirectory file)) romacs-checkpoint--token))
+           'self)
           ((romacs-checkpoint--live-by-name owner))
           (t (let* ((meta (romacs-checkpoint--read-meta file))
                     (whose (if (or (plist-get owner :claiming) (null meta))
@@ -175,7 +200,21 @@ checkpoint's host."
                (and (plist-get whose :pid)
                     (romacs-checkpoint--owner-status
                      whose (emacs-pid) (romacs-checkpoint--boot-id) (system-name)
-                     (romacs-checkpoint--proc-info (plist-get whose :pid)))))))))
+                     (romacs-checkpoint--proc-info (plist-get whose :pid))
+                     (let ((token (romacs-checkpoint--name-token (file-name-nondirectory file))))
+                       (and token (not (equal token romacs-checkpoint--token)))))))))))
+
+(defun romacs-checkpoint-waiting ()
+  "The checkpoints of other sessions that seem to run here, as (FILE PID
+AGE), AGE in seconds: recovered once their process is gone.  On Windows,
+which tells no start time, a crashed session's waits so while another
+program has its number."
+  (let ((directory (romacs-checkpoint--directory)))
+    (when (and (file-directory-p directory) (romacs-checkpoint--trusted-dir-p directory))
+      (cl-loop for file in (directory-files directory t "\\`\\(checkpoint\\|claiming\\)-.*\\.image\\'")
+               when (eq (romacs-checkpoint--file-status file) 'live)
+               collect (list file (plist-get (romacs-checkpoint--name-owner (file-name-nondirectory file)) :pid)
+                             (round (float-time (time-since (file-attribute-modification-time (file-attributes file))))))))))
 
 ;;;###autoload
 (defun romacs-checkpoint-stale ()
@@ -411,8 +450,13 @@ Return how many were deleted."
     (if (and stale (or (not (called-interactively-p 'any))
                        (yes-or-no-p (format "Delete %d stale checkpoint%s and the text in them? "
                                             (length stale) (if (cdr stale) "s" "")))))
-        (progn (mapc (lambda (file) (ignore-error file-missing (delete-file file))) stale)
-               (length stale))
+        (cl-count-if (lambda (file)
+                       (condition-case err (progn (delete-file file) t)
+                         (file-missing nil)
+                         (file-error (display-warning 'romacs-checkpoint
+                                                      (format "Checkpoint %s not deleted: %s" file (error-message-string err)))
+                                     nil)))
+                     stale)
       0)))
 
 ;;;###autoload
@@ -448,6 +492,10 @@ said in the echo area when called interactively."
         (insert (format "Checkpoints: %s\nThis session's: %s\nStale: %d\n\n"
                         (if (plist-get status :mode) "on" "off") (or (plist-get status :file) "none")
                         (plist-get status :stale)))
+        ;; Windows tells no start time: what may wait on a number given again.
+        (when (eq system-type 'windows-nt)
+          (dolist (waiting (romacs-checkpoint-waiting))
+            (insert (format "Waiting for process %d (%d s old): %s\n" (nth 1 waiting) (nth 2 waiting) (nth 0 waiting)))))
         (insert (if romacs-checkpoint-last-report
                     (mapconcat #'romacs-checkpoint--describe romacs-checkpoint-last-report "")
                   "No recovery in this session.\n")))
@@ -473,6 +521,11 @@ server adopted one, `--restore' started it, or its restore ran or waits."
   "At a session's start, recover the stale checkpoints, or say there are
 some (`romacs-checkpoint-auto-recover'); not after a planned restart."
   (unless (romacs-checkpoint-restart-under-way-p)
+    ;; Windows tells no start time: say which wait on a number in use.
+    (when-let* (((eq system-type 'windows-nt)) (waiting (romacs-checkpoint-waiting)))
+      (message "%d checkpoint%s may belong to sessions still running (%s): each is recovered once its process ends; `romacs-checkpoint-report' lists them"
+               (length waiting) (if (cdr waiting) "s" "")
+               (mapconcat (lambda (w) (format "pid %d" (nth 1 w))) waiting ", ")))
     (if romacs-checkpoint-auto-recover
         (romacs-checkpoint--announce (romacs-checkpoint-recover))
       (when-let* ((stale (romacs-checkpoint-stale)))
