@@ -21,5 +21,16 @@ Return SESSION."
     (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :ready t)))
   session)
 
+;; A turn's checkpoint (`romacs-agent-diff--git') runs git in the session's
+;; folder, and Windows removes no folder a process runs in.
+(defun romacs-agent-test-settle-checkpoints ()
+  "Wait, ten seconds at most, until no turn checkpoint runs its git."
+  (let ((deadline (+ (float-time) 10)))
+    (while (and (< (float-time) deadline)
+                (seq-some (lambda (process) (and (string-prefix-p "romacs-agent-checkpoint" (process-name process))
+                                                 (process-live-p process)))
+                          (process-list)))
+      (accept-process-output nil 0.02))))
+
 (provide 'romacs-agent-test-attached)
 ;;; romacs-agent-test-attached.el ends here

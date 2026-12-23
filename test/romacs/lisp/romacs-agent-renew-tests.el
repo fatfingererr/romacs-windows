@@ -91,6 +91,9 @@ state root that has said two things, its writes to its harness in
                       (lambda (_s &optional before) (when before (funcall before)) (cl-incf relaunched))))
              ,@body))
        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+       ;; Windows removes no file this process holds: its end would let these go.
+       (romacs-agent-store--release-owner)
+       (romacs-agent-test-settle-checkpoints)
        (delete-directory root t)
        (delete-directory run t))))
 

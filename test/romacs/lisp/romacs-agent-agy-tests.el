@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-agent-test-attached)
 
 ;; Loading romacs-agent installs romacs-agent-tools: the endpoint's
 ;; registrations are left as they were.
@@ -88,6 +89,7 @@ journals what its harness writes."
                                                           "update" (apply #'romacs-mcp--object fields)))))
              (ignore #'last-written #'echo #'out #'update)
              ,@body))
+       (romacs-agent-test-settle-checkpoints)
        (delete-directory dir t))))
 
 (defun romacs-agent-agy-tests--handshake (session last-written echo out)

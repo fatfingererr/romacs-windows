@@ -16,6 +16,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-agent-test-attached)
 
 ;; Loading romacs-agent installs romacs-agent-tools: the endpoint's
 ;; registrations are left as they were.
@@ -174,6 +175,7 @@ session as (SESSION . TEXT)."
        (unwind-protect (progn ,@body)
          (dolist (session (list lead child))
            (delete-process (romacs-agent-connection session)))
+         (romacs-agent-test-settle-checkpoints)
          (delete-directory root t)))))
 
 (defun romacs-agent-watch-bytes-tests--written (lines session)

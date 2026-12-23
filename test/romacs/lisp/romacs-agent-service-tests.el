@@ -47,6 +47,9 @@ and `wait' waiting until its form holds (5 s at most)."
                                             ,form)))
                ,@body)
            (romacs-agent-service-stop)
+           (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+           ;; Windows removes no file this process holds: its end would let these go.
+           (romacs-agent-store--release-owner)
            (delete-directory root t))))))
 
 (defun romacs-agent-service-tests--row (id &optional parent done)
@@ -575,6 +578,8 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
        (setq romacs-agent-service--peers nil)
        (romacs-agent-service-stop)
        (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
+       ;; Windows removes no file this process holds: its end would let these go.
+       (romacs-agent-store--release-owner)
        (delete-directory root t))))
 
 (defun romacs-agent-service-tests--lock (file)
@@ -750,6 +755,9 @@ itself."
                          (expand-file-name "plain" root)))
           (should-not (romacs-agent-service--project-of (expand-file-name "gone" root)))
           (should (equal (romacs-agent-service--project-of "/ssh:far:/srv/x") "/ssh:far:/srv/x")))
+      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      ;; Windows removes no file this process holds: its end would let these go.
+      (romacs-agent-store--release-owner)
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-service-catch-up-keeps-a-newer-place ()
@@ -868,6 +876,9 @@ itself."
           (should (equal (romacs-agent-service-start) (romacs-agent-service-socket)))
           (should (file-exists-p (romacs-agent-service-socket))))
       (romacs-agent-service-stop)
+      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      ;; Windows removes no file this process holds: its end would let these go.
+      (romacs-agent-store--release-owner)
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-service-long-bind-path-reports-its-byte-length ()
@@ -886,6 +897,9 @@ itself."
               (should (string-prefix-p "Service name too long" message))
               (should (string-search socket message))
               (should (string-search (format "%d bytes" (string-bytes socket)) message)))))
+      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      ;; Windows removes no file this process holds: its end would let these go.
+      (romacs-agent-store--release-owner)
       (delete-directory root t))))
 
 (defun romacs-agent-service-tests--log (client)
@@ -1146,6 +1160,8 @@ a state root of its own, and a service of its own on `socket'."
                ,@body)))
        (romacs-agent-service-stop)
        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+       ;; Windows removes no file this process holds: its end would let these go.
+       (romacs-agent-store--release-owner)
        (delete-directory root t))))
 
 (defun romacs-agent-service-tests--live (session)
@@ -2111,6 +2127,7 @@ connected the way a machine is, and the one the board shows."
                 (should (eq (car failed) 'error))
                 (should (= (nth 1 failed) -32603))
                 (should (= calls 1)))))
+        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
         (romacs-agent-store--release-owner)
         (delete-directory root t)))))
 
@@ -2155,6 +2172,7 @@ connected the way a machine is, and the one the board shows."
               (unwind-protect
                   (should (= (caar (sqlite-select db "select count(*) from commands")) 2))
                 (sqlite-close db))))
+        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
         (romacs-agent-store--release-owner)
         (delete-directory root t)))))
 
@@ -2205,6 +2223,7 @@ connected the way a machine is, and the one the board shows."
               (should (equal (gethash "id" replayed) "old-host"))
               (should (= runs 0))
               (should (file-exists-p (romacs-agent-service--commands-file)))))
+        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
         (romacs-agent-store--release-owner)
         (delete-directory root t)))))
 
@@ -2224,6 +2243,7 @@ connected the way a machine is, and the one the board shows."
             (romacs-agent-service-stop)
             (should (romacs--agent-owner-lock root 'held)))
         (romacs-agent-service-stop)
+        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
         (romacs-agent-store--release-owner)
         (delete-directory root t)))))
 
@@ -2289,6 +2309,8 @@ connected the way a machine is, and the one the board shows."
                                 client id (romacs-agent-rpc-object "upto" 19 "after" 2)))))))))
       (romacs-agent-service-stop)
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      ;; Windows removes no file this process holds: its end would let these go.
+      (romacs-agent-store--release-owner)
       (delete-directory root t))))
 
 (defun romacs-agent-service-tests--claude-log-turn (n)
@@ -2373,6 +2395,8 @@ connected the way a machine is, and the one the board shows."
                                   client id (romacs-agent-rpc-object "upto" 500 "after" 490))))))))))
       (romacs-agent-service-stop)
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      ;; Windows removes no file this process holds: its end would let these go.
+      (romacs-agent-store--release-owner)
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-service-history-reads-live-ring-and-bounded-transcript ()
@@ -2440,6 +2464,8 @@ connected the way a machine is, and the one the board shows."
                     (should (cdr res))))))))
       (romacs-agent-service-stop)
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      ;; Windows removes no file this process holds: its end would let these go.
+      (romacs-agent-store--release-owner)
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-service-rename-updates-row-and-rejects-blank ()

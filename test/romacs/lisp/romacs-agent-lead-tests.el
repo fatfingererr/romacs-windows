@@ -80,6 +80,8 @@ runs: harnesses are never started."
                ((symbol-function 'romacs-agent-tools--started) (lambda (_child then &rest _) (funcall then))))
        (unwind-protect (progn ,@body)
          (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
+         ;; Windows removes no file this process holds: its end would let these go.
+         (romacs-agent-store--release-owner)
          (delete-directory root t)
          (delete-directory run t)))))
 

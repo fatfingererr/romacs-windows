@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-agent-test-attached)
 (require 'romacs-test-notes)
 
 ;; Loading romacs-agent installs romacs-agent-tools: the endpoint's
@@ -44,7 +45,12 @@ a time, `allow' marks it allowed."
                                             (list :type 'rate-limit :time (or time 2.0)
                                                   :windows (list (romacs-agent-usage-window "five_hour" 0.2 nil)))))
                  (names (instances) (mapcar (lambda (i) (plist-get i :name)) instances)))
-         (unwind-protect (progn ,@body) (delete-directory root t))))))
+         (unwind-protect (progn ,@body)
+           (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+           ;; Windows removes no file this process holds: its end would let these go.
+           (romacs-agent-store--release-owner)
+           (romacs-agent-test-settle-checkpoints)
+           (delete-directory root t))))))
 
 (ert-deftest romacs-agent-pools-usage-before-launch ()
   (romacs-agent-pools-tests--with

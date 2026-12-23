@@ -55,6 +55,8 @@ to end after."
        (unwind-protect (progn ,@body)
          (dolist (child children) (when (process-live-p child) (delete-process child)))
          (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+         ;; Windows removes no file this process holds: its end would let these go.
+         (romacs-agent-store--release-owner)
          (delete-directory root t)))))
 
 (defun romacs-agent-marks-reap-tests--dir (id &rest fields)
@@ -384,6 +386,8 @@ those with a message kept waiting, \"kept\"."
     (sqlite-close db)))
 
 (ert-deftest romacs-agent-marks-reap-old-store-replaced-or-gone-is-read-anew ()
+  (when (eq system-type 'windows-nt)
+    (ert-skip "Windows: nothing replaces or deletes a file SQLite holds open (no delete sharing)"))
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (romacs-agent-test-with-store
     (let* ((file (romacs-agent-store--file)) (new (concat file ".new"))
@@ -413,6 +417,8 @@ those with a message kept waiting, \"kept\"."
 
 (ert-deftest romacs-agent-marks-reap-old-store-behind-a-link-replaced-is-read-anew ()
   ;; The store a link to another file: that file replaced is another store.
+  (when (eq system-type 'windows-nt)
+    (ert-skip "Windows: nothing replaces or deletes a file SQLite holds open (no delete sharing)"))
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (romacs-agent-test-with-store
     (let* ((file (romacs-agent-store--file)) (target (expand-file-name "kept/sessions.sqlite" store-root))
