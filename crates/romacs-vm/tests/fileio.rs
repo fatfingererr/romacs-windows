@@ -783,3 +783,34 @@ fn write_region_reports_the_file_it_wrote_as_gnu_does() {
         (list (current-message) (get-buffer \"*Messages*\")))"));
     assert_eq!(quiet, "(nil nil)");
 }
+
+// A file's time on Windows, read through the test helper under Unix's names:
+// before the epoch it is negative seconds and nanoseconds past them, as a
+// Unix `timespec`, not a panic, nor 0.
+#[cfg(windows)]
+#[test]
+fn windows_file_times_split_as_unix_has_them() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let epoch = UNIX_EPOCH;
+    assert_eq!(os_windows::unix_time(epoch), (0, 0));
+    assert_eq!(os_windows::unix_time(epoch + Duration::new(1_000_000_000, 500)), (1_000_000_000, 500));
+    assert_eq!(os_windows::unix_time(epoch - Duration::from_secs(1)), (-1, 0));
+    assert_eq!(os_windows::unix_time(epoch - Duration::from_millis(1250)), (-2, 750_000_000));
+    assert_eq!(os_windows::unix_time(epoch - Duration::new(0, 100)), (-1, 999_999_900));
+    // The same, through a file: NTFS keeps 100 ns, and times before 1970.
+    let dir = dir("unix-time");
+    let file = dir.join("f");
+    std::fs::write(&file, "x").unwrap();
+    for (time, want) in [
+        (epoch - Duration::from_millis(1250), (-2, 750_000_000)),
+        (epoch, (0, 0)),
+        (epoch + Duration::new(1_000_000_000, 500), (1_000_000_000, 500)),
+    ] {
+        let times = std::fs::FileTimes::new().set_accessed(time).set_modified(time);
+        std::fs::File::options().write(true).open(&file).unwrap().set_times(times).unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        assert_eq!((meta.mtime(), meta.mtime_nsec()), want);
+        assert_eq!((meta.atime(), meta.atime_nsec()), want);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

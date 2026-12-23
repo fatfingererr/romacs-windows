@@ -2,7 +2,7 @@
 //! time and size under the names Unix gives them.
 #![allow(dead_code, reason = "each test file takes what it needs")]
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A symbolic link at LINK to TARGET, a directory's where TARGET, read from
 /// LINK's directory, is one. Windows lets a user make one in Developer Mode
@@ -26,6 +26,20 @@ pub fn lisp_path(text: &str) -> String {
     }
 }
 
+/// TIME as Unix's `timespec` has it: whole seconds from the epoch, floored,
+/// so negative before it, and the nanoseconds past them, from 0 to 999999999.
+/// One and a quarter seconds before the epoch is (-2, 750000000).
+pub fn unix_time(time: SystemTime) -> (i64, i64) {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => (after.as_secs().cast_signed(), i64::from(after.subsec_nanos())),
+        Err(before) => {
+            let before = before.duration();
+            let (seconds, nanos) = (before.as_secs().cast_signed(), i64::from(before.subsec_nanos()));
+            if nanos == 0 { (-seconds, 0) } else { (-seconds - 1, 1_000_000_000 - nanos) }
+        }
+    }
+}
+
 /// The parts of Unix's `MetadataExt` that Windows's metadata has too.
 pub trait MetadataExt {
     fn mtime(&self) -> i64;
@@ -41,16 +55,16 @@ pub trait MetadataExt {
 
 impl MetadataExt for std::fs::Metadata {
     fn mtime(&self) -> i64 {
-        self.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs().cast_signed()
+        unix_time(self.modified().unwrap()).0
     }
     fn mtime_nsec(&self) -> i64 {
-        self.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().subsec_nanos().into()
+        unix_time(self.modified().unwrap()).1
     }
     fn atime(&self) -> i64 {
-        self.accessed().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs().cast_signed()
+        unix_time(self.accessed().unwrap()).0
     }
     fn atime_nsec(&self) -> i64 {
-        self.accessed().unwrap().duration_since(UNIX_EPOCH).unwrap().subsec_nanos().into()
+        unix_time(self.accessed().unwrap()).1
     }
     fn mode(&self) -> u32 {
         self.permissions().mode()
