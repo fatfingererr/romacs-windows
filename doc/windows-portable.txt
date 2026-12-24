@@ -34,9 +34,11 @@ Start
 2. Open romacs.cmd.
 
 A console window opens with the editor. Leave it alone. Ctrl-C typed in
-it ends nothing. Closing it ends Romacs without asking about unsaved
-buffers; their text is kept, and offered back when Romacs next starts, if
-Romacs ends within the few seconds Windows gives it. Quit with C-x C-c.
+it does not end Romacs; Ctrl-Break ends the programs Romacs started, such
+as shells and agent sessions. Closing it ends Romacs without asking about
+unsaved buffers; their text is kept, and offered back when Romacs next
+starts, if Romacs ends within the few seconds Windows gives it. Quit with
+C-x C-c.
 
 Romacs writes nothing in its own folder. Your settings, history and agent
 sessions are under your user folder.
@@ -122,8 +124,9 @@ ssh that comes with Windows. It ends when the connection does.
 What Windows itself keeps to itself: the mouse in terminal programs, and
 curly underlines. The terminal's folder follows `cd' only where the shell
 reports it, as Microsoft describes for Windows Terminal, and only to a folder
-on a drive, never to a network share a program names (\\server\share). A
-drive letter mapped to a share is followed.
+on a drive, never to a network share a program names (\\server\share),
+nor to a WSL folder named that way (\\wsl.localhost\...). A drive letter
+mapped to a share is followed.
 
 `M-x shell' runs your command prompt in a buffer, and `M-x eshell' a shell
 written in Lisp.
