@@ -35,10 +35,10 @@ Start
 
 A console window opens with the editor. Leave it alone. Ctrl-C typed in
 it does not end Romacs; Ctrl-Break may end programs Romacs started, such
-as a shell's command or an agent's session. Closing it ends Romacs without asking about
-unsaved buffers; their text is kept, and offered back when Romacs next
-starts, if Romacs ends within the few seconds Windows gives it. Quit with
-C-x C-c.
+as a shell's command or an agent's session. Closing it ends Romacs
+without asking about unsaved buffers; their text is kept, and offered
+back when Romacs next starts, if Romacs ends within the few seconds
+Windows gives it. Quit with C-x C-c.
 
 Romacs writes nothing in its own folder. Your settings, history and agent
 sessions are under your user folder.
