@@ -98,6 +98,30 @@ class Package(unittest.TestCase):
                                  'three': ['d 1 (d-1.LICENSE-MIT)']})
         self.assertEqual((grammars, bare), (['tree-sitter-x 1'], ['c 1', 'e 1']))
 
+    def test_freetype_s_notices_in_its_sources_go_with_it(self):
+        # BDF and PCF READMEs whole; a C file's comment that names a copyright, not its code.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'freetype-sys'
+            files = {'freetype2/src/bdf/README': 'BDF terms', 'freetype2/src/pcf/README': 'PCF terms',
+                     'freetype2/src/pcf/pcfutil.c': '/*\nCopyright 1990 The Open Group\n*/\n/* $XFree86$ */\n',
+                     'freetype2/src/base/fthash.c': '/* fthash.c */\n/*\n * Copyright 2000 CRL\n * terms\n */\nint code;\n',
+                     'freetype2/src/gzip/zlib.h': '/* zlib.h\r\n  Copyright (C) 1995 Gailly\r\n*/\n#define Z 1\n'}
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, newline='')
+            (root / 'COPYING').write_text('own')
+            rows, texts, grammars, bare = tool.third_party([package('freetype-sys', str(root))])
+            self.assertEqual(texts, {'own': ['freetype-sys 1 (COPYING)'], 'BDF terms': ['code freetype-sys 1 carries (freetype2/src/bdf/README)'],
+                                     'PCF terms': ['code freetype-sys 1 carries (freetype2/src/pcf/README)'],
+                                     '/*\nCopyright 1990 The Open Group\n*/': ['code freetype-sys 1 carries (freetype2/src/pcf/pcfutil.c)'],
+                                     '/*\n * Copyright 2000 CRL\n * terms\n */': ['code freetype-sys 1 carries (freetype2/src/base/fthash.c)'],
+                                     '/* zlib.h\n  Copyright (C) 1995 Gailly\n*/': ['code freetype-sys 1 carries (freetype2/src/gzip/zlib.h)']})
+            # One gone (another version of the package): no release, rather than one without it.
+            (root / 'freetype2/src/pcf/README').unlink()
+            with self.assertRaises(SystemExit) as refused:
+                tool.third_party([package('freetype-sys', str(root))])
+            self.assertIn('pcf/README', str(refused.exception))
+
     def test_a_licence_is_known_by_its_name_or_its_folder(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -300,6 +300,28 @@ def licence_files(package):
     return sorted(own), sorted(carried)
 
 
+# Notices of code a package carries that sit in a README or at the head of a
+# source file, where no name above finds them, each compiled into the release:
+# FreeType's LICENSE.TXT names its BDF and PCF drivers and fthash.c (X Window
+# System terms) and the zlib its gzip module carries; pcf.c takes in
+# pcfutil.c, The Open Group's; and tools/build-release-windows.ps1 compiles
+# freetype-sys's list, these among it.
+EMBEDDED = {'freetype-sys': ('freetype2/src/bdf/README', 'freetype2/src/pcf/README', 'freetype2/src/pcf/pcfutil.c',
+                             'freetype2/src/base/fthash.c', 'freetype2/src/gzip/zlib.h')}
+
+
+def embedded_notice(path):
+    """PATH's notice: a C file's first comment that names a copyright, else the
+    whole file."""
+    text = path.read_text(encoding='utf-8', errors='replace')
+    if path.suffix.lower() not in ('.c', '.h'):
+        return text
+    notice = next((found[0] for found in re.finditer(r'/\*.*?\*/', text, re.S) if 'Copyright' in found[0]), None)
+    if notice is None:
+        raise SystemExit(f'package-release-windows: no copyright comment in {path}')
+    return notice
+
+
 def third_party(packages):
     """What the programs are made of besides Romacs: each package with its
     licence and source; each licence text once, with the packages it is
@@ -319,6 +341,11 @@ def third_party(packages):
                           + [(path, f'code {label} carries ({path.relative_to(folder).as_posix()})') for path in carried]):
             text = path.read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n').strip()
             texts.setdefault(text, []).append(who)
+        for relative in EMBEDDED.get(package['name'], ()):
+            if not (folder / relative).is_file():
+                raise SystemExit(f'package-release-windows: {label} carries no {relative}, whose notice goes with the programs')
+            text = embedded_notice(folder / relative).replace('\r\n', '\n').strip()
+            texts.setdefault(text, []).append(f'code {label} carries ({relative})')
     return rows, texts, grammars, bare
 
 
