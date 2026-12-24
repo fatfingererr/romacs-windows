@@ -8,6 +8,7 @@ import os
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -121,6 +122,93 @@ class Package(unittest.TestCase):
             with self.assertRaises(SystemExit) as refused:
                 tool.third_party([package('freetype-sys', str(root))])
             self.assertIn('pcf/README', str(refused.exception))
+
+    def test_the_source_must_hold_the_commit_whole(self):
+        # A repository of its own: its files, a Cargo.lock of a registry and a git package, and an archive
+        # holding them, the vendor configuration appended to .cargo/config.toml and both packages vendored.
+        with tempfile.TemporaryDirectory() as folder:
+            repo, crc = Path(folder) / 'repo', 'c' * 64
+            lock = (f'version = 4\n[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                    f'checksum = "{crc}"\n[[package]]\nname = "g"\nversion = "0.1.0"\nsource = "git+https://example.invalid/g?rev=1#1"\n'
+                    '[[package]]\nname = "ours"\nversion = "0.3.0"\n')
+            files = {'.cargo/config.toml': b'[env]\n', 'a.txt': b'a\n', 'sub/b \xe6\xb8\xac.txt': b'b\n', 'Cargo.lock': lock.encode()}
+            for name, data in files.items():
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_bytes(data)
+            git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=', '-c', 'commit.gpgsign=false']
+            for words in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'c']):
+                subprocess.run(git + words, cwd=repo, check=True, capture_output=True)
+            commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            top = f'romacs-{commit[:12]}'
+
+            def archive(name, entries):
+                path = Path(folder) / name
+                with tarfile.open(path, 'w:gz') as packed:
+                    for member, data in entries.items():
+                        info = tarfile.TarInfo(member)
+                        info.size = len(data)
+                        packed.addfile(info, io.BytesIO(data))
+                return path
+
+            config = b'[env]\n\n# cargo vendor\n[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "vendor"\n'
+            whole = {f'{top}/{name}': data for name, data in files.items()} | {
+                f'{top}/.cargo/config.toml': config, f'{top}/vendor/x-1.0.0/lib.rs': b'',
+                f'{top}/vendor/x-1.0.0/.cargo-checksum.json': ('{"files":{},"package":"%s"}' % crc).encode(),
+                f'{top}/vendor/g-0.1.0/.cargo-checksum.json': b'{"files":{},"package":null}'}
+            old = tool.REPO
+            tool.REPO = repo
+            try:
+                self.assertIsNone(tool.source_holds(archive('whole.tar.gz', whole)))
+                for name, entries, said in (
+                        ('changed', whole | {f'{top}/a.txt': b'A\n'}, 'a.txt is not as commit'),
+                        ('config', whole | {f'{top}/.cargo/config.toml': b'[other]\n'}, '.cargo/config.toml is not as commit'),
+                        ('patched', whole | {f'{top}/.cargo/config.toml': config + b'[patch.crates-io]\nx = { path = "x" }\n'}, '.cargo/config.toml is not as commit'),
+                        ('extra', whole | {f'{top}/c.txt': b''}, 'c.txt is in it and not in commit'),
+                        ('missing', {k: v for k, v in whole.items() if not k.endswith('.txt') or 'a.txt' in k}, '1 files of commit'),
+                        ('unvendored', {k: v for k, v in whole.items() if '/vendor/' not in k}, '2 packages of its Cargo.lock'),
+                        ('another version', whole | {f'{top}/vendor/x-1.0.0/.cargo-checksum.json': b'{"package":"%s"}' % (b'd' * 64)}, '1 packages of its Cargo.lock'),
+                        ('no git package', {k: v for k, v in whole.items() if 'g-0.1.0' not in k}, 'g-0.1.0 first'),
+                        ('elsewhere', {k.replace(top, 'romacs-000000000000'): v for k, v in whole.items()}, 'outside its folder')):
+                    with self.subTest(name=name):
+                        self.assertIn(said, tool.source_holds(archive(f'{name.replace(" ", "-")}.tar.gz', entries)) or '')
+                self.assertIn('it cannot be read', tool.source_holds(Path(__file__)) or '')
+            finally:
+                tool.REPO = old
+
+    def test_a_release_is_bound_to_one_tree_and_a_preview_is_not(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, tree = Path(folder), 'f' * 40
+            (root / 'source.tar.gz').write_bytes(b'')
+            for name in tool.PROGRAMS:
+                (root / name).write_bytes(name.encode())
+            programs = ''.join(f'program {name} {hashlib.sha256(name.encode()).hexdigest()}\n' for name in tool.PROGRAMS)
+            answers = {'HEAD^{tree}': tree + '\n'}
+
+            def stamped(text):
+                (root / tool.DISPATCH).unlink(missing_ok=True)
+                if text:
+                    (root / tool.DISPATCH).write_text(text, encoding='utf-8')
+
+            with mock.patch.object(tool, 'run', lambda *words: answers[words[-1]]), mock.patch.object(tool, 'source_holds', lambda source: None):
+                tool.bound('NAME-preview', root, None)
+                with self.assertRaises(SystemExit) as refused:
+                    tool.bound('NAME', root, None)
+                self.assertIn('names its corresponding source', str(refused.exception))
+                for text, said in ((None, f'this checkout is tree {tree}'), (f'sha256 0\ntree {"e" * 40}\n{programs}', f'this checkout is tree {tree}'),
+                                   (f'sha256 0\ntree {tree} with changes\n{programs}', f'this checkout is tree {tree}'),
+                                   (f'sha256 0\ntree {tree}\nreport\n', 'romacs-vm-gui.exe, romacs-agent-host.exe, romacs-mcp.exe'),
+                                   (f'sha256 0\ntree {tree}\n{programs.replace(hashlib.sha256(b"romacs-mcp.exe").hexdigest(), "0" * 64)}', ': romacs-mcp.exe')):
+                    stamped(text)
+                    with self.subTest(text=text), self.assertRaises(SystemExit) as refused:
+                        tool.bound('NAME', root, root / 'source.tar.gz')
+                    self.assertIn(said, str(refused.exception))
+                stamped(f'sha256 0\ntree {tree}\n{programs}report\n')
+                tool.bound('NAME', root, root / 'source.tar.gz')
+                self.assertEqual(tool.unlike_stamp(root, tool.stamp_programs(root)), [])
+            with mock.patch.object(tool, 'run', lambda *words: answers[words[-1]]), mock.patch.object(tool, 'source_holds', lambda source: 'a.txt is not'):
+                with self.assertRaises(SystemExit) as refused:
+                    tool.bound('NAME', root, root / 'source.tar.gz')
+                self.assertIn('is not the corresponding source of this checkout: a.txt is not', str(refused.exception))
 
     def test_a_licence_is_known_by_its_name_or_its_folder(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -79,11 +79,14 @@ try {
   $words=if ($Cargo) { $Cargo -split ' ' } else { 'build','--release','--locked','--jobs',"$Jobs",'--target',$triple,'-p','romacs-vm-gui','-p','romacs-mcp','--bins' }
   # A +TOOLCHAIN word must stay first.
   $first=@($words | Select-Object -First 1 | ? { $_ -like '+*' }); $words=@($words | Select-Object -Skip $first.Count)
+  # The tree built: read before and after, so a checkout that changed meanwhile gets no stamp.
+  $built=(git rev-parse 'HEAD^{tree}') + $(if (git status --porcelain) { ' with changes' } else { '' })
   & cargo @first --config $config @words; $code=$LASTEXITCODE
   if (-not $code -and -not $Cargo) {
     # The engine's dispatch, read from the program just built (crates/romacs-vm/src/threaded/dispatch_windows_tests.rs):
     # its kept frames metered by ticks and within the room above the native floor. Only a release that passes gets
-    # dispatch-verified.txt, its program's SHA-256 first; tools/package-release-windows packages no other.
+    # dispatch-verified.txt: its program's SHA-256 first, the tree built, each program's SHA-256 (`program NAME HEX`), then
+    # the reading's report; tools/package-release-windows packages no other.
     $exe="$Drive\target\$triple\release\romacs-vm-gui.exe"; $stamp="$Drive\target\$triple\release\dispatch-verified.txt"
     Remove-Item -Force $stamp -EA SilentlyContinue; $env:ROMACS_DUMPBIN=Find-Dumpbin; $env:ROMACS_DISPATCH_BINARY=$exe
     $hash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); $tree=(git rev-parse 'HEAD^{tree}') + $(if (git status --porcelain) { ' with changes' } else { '' })
@@ -91,7 +94,9 @@ try {
     # that cargo's progress on stderr is not taken for PowerShell's errors.
     $test="cargo $($first -join ' ') --config `"$config`" test --locked --jobs $Jobs --target $triple -p romacs-vm --lib threaded::dispatch_tests::windows::every_windows_dispatch_is_bounded -- --exact --ignored --nocapture 2>&1"
     $said=cmd /c $test | Out-String; $code=$LASTEXITCODE; $said
-    if (-not $code -and $said -match 'test result: ok\. 1 passed' -and $hash -eq (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()) { [IO.File]::WriteAllText($stamp, "sha256 $hash`ntree $tree`n$said") }
+    $programs=('romacs-agent-host.exe','romacs-mcp.exe','romacs-vm-gui.exe' | % { "program $_ " + (Get-FileHash "$Drive\target\$triple\release\$_" -Algorithm SHA256).Hash.ToLower() }) -join "`n"
+    if ($tree -ne $built) { if (-not $code) { $code=1 }; "the checkout changed while it built ($built, now $tree): no stamp written, so no package" }
+    elseif (-not $code -and $said -match 'test result: ok\. 1 passed' -and $hash -eq (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()) { [IO.File]::WriteAllText($stamp, "sha256 $hash`ntree $tree`n$programs`n$said") }
     else { if (-not $code) { $code=1 }; 'the dispatch reading failed or did not run: no stamp written, so no package' }
   }
 } finally { Set-Location $env:SystemDrive\; if ($mapped) { subst $Drive /d }; Pop-Location }

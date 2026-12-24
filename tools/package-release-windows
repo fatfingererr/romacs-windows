@@ -14,8 +14,10 @@ or debug runtime, no second C runtime, and nothing that is not part of
 Windows; no Microsoft DLL is ever copied in.  --check only reads them and
 says what each program loads.  A checkout with changes makes only a NAME that
 says it is a preview.  FILE is the archive of the release's corresponding
-source, named in BUILD-INFO.txt.  Writes OUT_DIR/NAME/, OUT_DIR/NAME.zip and
-OUT_DIR/NAME.SHA256SUMS:
+source, named in BUILD-INFO.txt; a release that is no preview must name one,
+and is refused unless the programs' dispatch was read on this checkout's tree
+and FILE holds this commit whole (`bound').  Writes OUT_DIR/NAME/,
+OUT_DIR/NAME.zip and OUT_DIR/NAME.SHA256SUMS:
 
   romacs.cmd, which runs romacs-vm-gui with GNU's Lisp unless told otherwise
   bin/romacs-vm-gui.exe  bin/romacs-agent-host.exe  bin/romacs-mcp.exe
@@ -36,7 +38,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -224,6 +228,125 @@ def dispatch_verified(bin_dir, programs):
     return None
 
 
+def stamp_tree(bin_dir):
+    """The tree DISPATCH in BIN_DIR says the programs were built and read
+    from, as tools/build-release-windows.ps1 writes it on its second line
+    (`tree HEX', ` with changes' after it for a checkout that had some), or
+    None."""
+    stamp = bin_dir / DISPATCH
+    lines = stamp.read_text(encoding='utf-8').splitlines() if stamp.is_file() else []
+    found = re.fullmatch(r'tree ([0-9a-f]{40})( with changes)?', lines[1].strip()) if len(lines) > 1 else None
+    return found and found[1] + (found[2] or '')
+
+
+def stamp_programs(bin_dir):
+    """What DISPATCH in BIN_DIR says each program's SHA-256 was when the tree
+    was built and read (`program NAME HEX' lines): a dict, empty for a stamp
+    from before they were written."""
+    stamp = bin_dir / DISPATCH
+    lines = stamp.read_text(encoding='utf-8').splitlines() if stamp.is_file() else []
+    return {found[1]: found[2] for found in (re.fullmatch(r'program (\S+) ([0-9a-f]{64})', line) for line in lines[2:]) if found}
+
+
+def unlike_stamp(folder, stamped):
+    """The programs in FOLDER whose bytes are not those STAMPED names."""
+    return [name for name in PROGRAMS if stamped.get(name) != (digest(folder / name) if (folder / name).is_file() else None)]
+
+
+def blob_id(data):
+    """The id Git gives a file of the bytes DATA."""
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def vendor_wanted():
+    """The packages of the commit's Cargo.lock that `cargo vendor
+    --versioned-dirs' puts in `vendor/': each folder's name, `NAME-VERSION',
+    to the checksum its `.cargo-checksum.json' must give (None for a git
+    package, which has none)."""
+    lock = tomllib.loads(run('git', 'show', 'HEAD:Cargo.lock'))
+    return {f"{package['name']}-{package['version']}": package.get('checksum')
+            for package in lock['package'] if package.get('source', '').startswith(('registry+', 'sparse+', 'git+'))}
+
+
+# What the vendor configuration `cargo vendor' prints may add to
+# `.cargo/config.toml': tables of sources and the keys that place them.
+VENDOR_CONFIG = re.compile(r'\s*(#.*|\[source\.[^\]]+\]|(replace-with|directory|git|rev|branch|tag|registry) = ".*")?\s*')
+
+
+def source_holds(source):
+    """Why SOURCE, the .tar.gz of a release's corresponding source, does not
+    hold this checkout's commit whole, or None.  It holds it as `git archive'
+    lays it out under one folder named for the commit (`romacs-' and 12 of
+    its digits): each file Git tracks, of the commit's bytes, but
+    `.cargo/config.toml', to which only the vendor configuration is added
+    (`VENDOR_CONFIG'); nothing else of the checkout's; and in `vendor/' each
+    package of the commit's Cargo.lock, of its checksum (`vendor_wanted';
+    doc/windows-build.org)."""
+    commit = run('git', 'rev-parse', 'HEAD').strip()
+    expected = {}
+    for entry in filter(None, run('git', 'ls-tree', '-r', '-z', '--full-tree', 'HEAD').split('\0')):
+        meta, path = entry.split('\t', 1)
+        _, kind, oid = meta.split()
+        if kind == 'blob':
+            expected[path] = oid
+    top, seen, vendored = f'romacs-{commit[:12]}/', set(), {}
+    try:
+        with tarfile.open(source, 'r:gz') as packed:
+            for member in packed:
+                if not (member.name + '/').startswith(top):
+                    return f'{member.name} is outside its folder {top}'
+                path = member.name[len(top):]
+                parts = path.split('/')
+                if len(parts) == 3 and parts[0] == 'vendor' and parts[2] == '.cargo-checksum.json' and member.isfile():
+                    vendored[parts[1]] = json.loads(packed.extractfile(member).read()).get('package')
+                if member.isdir() or path in ('', 'vendor') or path.startswith('vendor/'):
+                    continue
+                if path not in expected:
+                    return f'{path} is in it and not in commit {commit}'
+                data = packed.extractfile(member).read() if member.isfile() else member.linkname.encode()
+                if path == '.cargo/config.toml':
+                    ours = subprocess.run(['git', 'cat-file', 'blob', expected[path]], cwd=REPO, check=True, capture_output=True).stdout
+                    added = data[len(ours):].decode('utf-8', 'replace').splitlines() if data.startswith(ours) else None
+                    same = added is not None and all(VENDOR_CONFIG.fullmatch(line) for line in added)
+                else:
+                    same = blob_id(data) == expected[path]
+                if not same:
+                    return f'{path} is not as commit {commit} has it'
+                seen.add(path)
+    except (OSError, tarfile.TarError, EOFError, ValueError) as error:
+        return f'it cannot be read: {error}'
+    missing = sorted(set(expected) - seen)
+    if missing:
+        return f'{len(missing)} files of commit {commit} are not in it, {missing[0]} first'
+    unvendored = sorted(folder for folder, checksum in vendor_wanted().items() if folder not in vendored or vendored[folder] != checksum)
+    if unvendored:
+        return f'{len(unvendored)} packages of its Cargo.lock are not in its vendor/ as the lock has them, {unvendored[0]} first'
+    return None
+
+
+def bound(name, bin_dir, source):
+    """Refuse a release, NAME no preview, unless what it is made of is of one
+    source tree: it names SOURCE, its corresponding source; the programs in
+    BIN_DIR were built and their dispatch read on this checkout's tree
+    (`stamp_tree'), whose bytes `checked' holds them to; and SOURCE holds
+    this commit whole (`source_holds'); and every program in BIN_DIR is the
+    one the stamp names (`stamp_programs').  A preview is refused nothing
+    here."""
+    if 'preview' in name:
+        return
+    if source is None:
+        raise SystemExit('package-release-windows: a release names its corresponding source (--source FILE); only a preview may not')
+    tree, read = run('git', 'rev-parse', 'HEAD^{tree}').strip(), stamp_tree(bin_dir)
+    if read != tree:
+        raise SystemExit(f'package-release-windows: the programs were built and read on tree {read}, and this checkout is tree {tree}')
+    unlike = unlike_stamp(bin_dir, stamp_programs(bin_dir))
+    if unlike:
+        raise SystemExit(f'package-release-windows: not the programs built on that tree ({DISPATCH} names other bytes, or none): {", ".join(unlike)}')
+    why = source_holds(source)
+    if why:
+        raise SystemExit(f'package-release-windows: {source.name} is not the corresponding source of this checkout: {why}')
+
+
 def checked(bin_dir):
     """The programs in BIN_DIR, each read once and held to the hybrid C
     runtime (`contract'): their bytes by name, and the lines that say what
@@ -383,13 +506,18 @@ def changed():
     return bool(run('git', 'status', '--porcelain').strip())
 
 
-def build_info(stage, name, report, source=None):
+def build_info(stage, name, report, source=None, read=None):
     version = re.search(r'^version = "([^"]+)"', (REPO / 'Cargo.toml').read_text(encoding='utf-8'), re.M)[1]
     lines = [f'Name: {name}', f'Romacs: {version}', f'Source revision: {run("git", "rev-parse", "HEAD").strip()}' + (' with changes: not to be given to others' if changed() else ''),
              f'Source tree: {"none: the changes are in no commit" if changed() else run("git", "rev-parse", "HEAD^{tree}").strip()}', f'Target: {TARGET}', 'Profile: release', f'Compiler: {run("rustc", "--version").strip()}',
              'CRT mode: hybrid', 'MSVC compiler runtime: static', 'Universal CRT: Windows system dynamic',
              f'Corresponding source: {source.name}, {source.stat().st_size} bytes, SHA-256 {digest(source)}' if source else 'Corresponding source: none named',
+             f'Dispatch of bin/romacs-vm-gui.exe: read and passed, on tree {read}' if read else 'Dispatch of bin/romacs-vm-gui.exe: read and passed',
              'Windows signature (Authenticode): none']
+    if 'preview' not in name and source and read:
+        # `bound' held them to it before anything was made.
+        lines.insert(lines.index('Profile: release'), 'Of one tree: the source revision, the dispatch reading, every program, and the corresponding '
+                     "source's every file of the commit and package of its Cargo.lock")
     lines += [f'bin/{path.name}: {path.stat().st_size} bytes, SHA-256 {digest(path)}' for path in sorted((stage / 'bin').iterdir())]
     lines += ['', 'What each program names in its import tables, loaded at its start or on first use (delay-loaded);',
               'what those DLLs load in turn, and what a program loads by name later, are not listed here:']
@@ -432,13 +560,16 @@ def main(arguments):
         raise SystemExit(f'package-release-windows: {stage} or its archive already exists')
     if changed() and 'preview' not in name:
         raise SystemExit('package-release-windows: the checkout has changes, so its source is no commit: name it a preview')
+    bound(name, bin_dir, source)
     report = copy_programs(stage, bin_dir)
+    if 'preview' not in name and unlike_stamp(stage / 'bin', stamp_programs(bin_dir)):
+        raise SystemExit(f'package-release-windows: the programs changed while they were copied; {stage} is not a release')
     copy_tree(stage)
     stray = sorted(set(loadable(stage)) - {f'bin/{name}' for name in PROGRAMS})
     if stray:
         raise SystemExit('package-release-windows: programs or DLLs no check has read are in the folder:\n  ' + '\n  '.join(stray))
     count, grammars = write_licences(stage)
-    build_info(stage, name, report, source)
+    build_info(stage, name, report, source, stamp_tree(bin_dir))
     named = named_home(stage, Path.home())
     if named:
         raise SystemExit('package-release-windows: these name the home directory of who built them:\n  ' + '\n  '.join(map(str, named)))
