@@ -9,7 +9,9 @@
 //!   them, so what it started is its own to end: they are in a job of its own
 //!   (`own_harness`), which ends with it, as a user unit's processes do.
 //! - `child`: `--stdio`. Its one server is the editor that started it, on the
-//!   host's own stdin and stdout, and it ends with that editor.
+//!   host's own stdin and stdout, and it ends with that editor. What it
+//!   started is in a job of its own too, nested in the editor's, so it ends
+//!   when the host does, even a host that ends by itself.
 //!
 //! The line more: `{"stop":true}`, a connection's one line, ends the harness,
 //! for an editor that cannot signal the host (a pid is no authority over a
@@ -304,7 +306,12 @@ impl Attaching {
 /// it is to start (`keep_editor_pipes`), and that harness in its job.
 pub(crate) fn listen(socket: &Option<PathBuf>) -> Result<Listener, String> {
     keep_editor_pipes()?;
-    own_harness(socket.is_some())?;
+    // Over stdio the editor's job still ends everything when the editor ends
+    // this host: a job of its own refused is reported, and the host goes on.
+    match own_harness() {
+        Err(error) if socket.is_none() => eprintln!("romacs-agent-host: {error}; what the harness leaves ends with the editor's job"),
+        held => held?,
+    }
     listen_at(socket.as_deref())
 }
 
@@ -401,16 +408,19 @@ static HARNESS: OnceLock<OwnedHandle> = OnceLock::new();
 /// Put this host in a job of its own, before it starts its harness, that
 /// ends with it: whatever the harness leaves running then ends too, however
 /// the host does, as a user unit's processes end with the unit. A process
-/// may break away when it asks, as from the editor's jobs. Over stdio the
-/// editor's job for this host is that job already (DETACHED false).
+/// may break away when it asks, as from the editor's jobs. Over stdio too:
+/// the editor lets its job for this host go once the host ends by itself
+/// (`children::ended`), so that job alone would leave the harness's
+/// leftovers running. Windows nests this one in the editor's, which still
+/// ends everything when the editor ends the host.
 #[expect(unsafe_code, reason = "no crate in Cargo.lock makes a job object")]
-fn own_harness(detached: bool) -> Result<(), String> {
+fn own_harness() -> Result<(), String> {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    if !detached || HARNESS.get().is_some() { return Ok(()); }
+    if HARNESS.get().is_some() { return Ok(()); }
     let failed = || format!("a job for the harness: {}", io::Error::last_os_error());
     // UNSAFE(std has no job objects)
     // SAFETY: an anonymous job with the default security, inherited by no one.
