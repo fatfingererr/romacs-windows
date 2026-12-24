@@ -9,7 +9,8 @@
 //!
 //! - `7;file://HOST/PATH` (also `kitty-shell-cwd://`): the working directory,
 //!   PATH percent-decoded; an empty or relative PATH is refused.
-//!   On Windows also `9;9;PATH`, as Microsoft has its shells report it.
+//!   On Windows also `9;9;PATH`, as Microsoft has its shells report it, and
+//!   there a PATH that names a share or a device is refused.
 //! - `133;A`, `133;B`, `133;C`, `133;D[;EXIT]`: a prompt starts, its input
 //!   starts, its output starts, the command finished.
 //! - `9;4;STATE[;PERCENT]`: a progress bar (0 clear, 1 normal, 2 error,
@@ -315,8 +316,22 @@ fn parse_cwd(url: &str) -> Option<Osc> {
     if path.contains('\0') || path.chars().any(char::is_control) {
         return None;
     }
+    // Whatever host it names: one naming this machine is followed here (`sideband::Directory`).
+    if beyond_this_machine(&path) {
+        return None;
+    }
     let host = (!host.is_empty() && !host.eq_ignore_ascii_case("localhost")).then(|| host.to_owned());
     Some(Osc::Cwd { path, host })
+}
+
+/// Whether PATH, a directory a program reported, begins as Windows names
+/// another machine or a device: two separators, either way round
+/// (`\\host\share`, `//?/UNC/host/share`, `\\.\pipe\x`, `/\host`). A report
+/// is untrusted output: following it would have the editor open the name,
+/// and Windows answers a share's challenge with the user's credentials
+/// (W32-TERM-CWD-UNC). Elsewhere such a name is this machine's own.
+fn beyond_this_machine(path: &str) -> bool {
+    cfg!(windows) && matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 fn parse_mark(rest: &str) -> Option<Mark> {
@@ -334,12 +349,13 @@ fn parse_nine(rest: &str) -> Option<Osc> {
     if let Some(progress) = rest.strip_prefix("4;") {
         return parse_progress(progress);
     }
-    // What Microsoft has a shell on Windows report, with or without quotes.
+    // What Microsoft has a shell on Windows report, with or without quotes:
+    // a drive's folder, never a share or a device (`beyond_this_machine`).
     #[cfg(windows)]
     if let Some(path) = rest.strip_prefix("9;") {
         let path = path.trim_matches('"').replace('\\', "/");
-        let whole = path.starts_with("//") || path.as_bytes().get(1..3) == Some(b":/");
-        return (whole && !path.chars().any(char::is_control)).then_some(Osc::Cwd { path, host: None });
+        let drive = matches!(path.as_bytes(), [letter, b':', b'/', ..] if letter.is_ascii_alphabetic());
+        return (drive && !path.chars().any(char::is_control)).then_some(Osc::Cwd { path, host: None });
     }
     if rest.split_once(';').is_some_and(|(command, _)| CONEMU.contains(&command)) {
         return None;
@@ -410,6 +426,7 @@ fn parse_resume(rest: &str) -> Option<Osc> {
     let command = value("cmd").filter(|command| !command.is_empty());
     let resume = (command.is_some() || !argv.is_empty())
         .then(|| TerminalResume { command, argv, directory: value("cwd").filter(|cwd| cwd.starts_with('/')) });
+    let resume = resume.map(|resume| TerminalResume { directory: resume.directory.filter(|cwd| !beyond_this_machine(cwd)), ..resume });
     Some(Osc::Resume { token, resume })
 }
 
@@ -493,14 +510,45 @@ mod tests {
     /// A folder as a shell on Windows reports it.
     #[cfg(windows)]
     #[test]
-    fn a_folder_with_a_drive_or_a_share_is_taken() {
-        let cwd = |path: &str| Some(Osc::Cwd { path: path.into(), host: None });
-        assert_eq!(decode("7;file:///C:/a%20b"), cwd("C:/a b"));
-        assert_eq!(decode("9;9;C:\\a b\\"), cwd("C:/a b/"));
-        assert_eq!(decode("9;9;\"C:\\a b\""), cwd("C:/a b"));
-        assert_eq!(decode("9;9;\\\\box\\share"), cwd("//box/share"));
-        for bad in ["9;9;", "9;9;a", "9;9;C:", "9;9;C:\\a\tb"] {
+    fn a_folder_on_a_drive_is_taken() {
+        let cwd = |path: &str, host: Option<&str>| Some(Osc::Cwd { path: path.into(), host: host.map(Into::into) });
+        assert_eq!(decode("7;file:///C:/a%20b"), cwd("C:/a b", None));
+        assert_eq!(decode("7;file:///d:/%E7%94%A8%E6%88%B7"), cwd("d:/用户", None));
+        assert_eq!(decode("9;9;C:\\a b\\"), cwd("C:/a b/", None));
+        assert_eq!(decode("9;9;\"C:\\a b\""), cwd("C:/a b", None));
+        assert_eq!(decode("9;9;D:\\用户\\文件"), cwd("D:/用户/文件", None));
+        // As a shell on another machine reports it, followed there only.
+        assert_eq!(decode("7;file:///home/me"), cwd("/home/me", None));
+        assert_eq!(decode("7;file://box/srv/x"), cwd("/srv/x", Some("box")));
+        for bad in ["9;9;", "9;9;a", "9;9;C:", "9;9;C:\\a\tb", "9;9;/tmp", "9;9;1:\\x"] {
             assert_eq!(decode(bad), None, "{bad}");
+        }
+    }
+
+    /// A share or a device, however a program writes it, is never a folder
+    /// to follow: refused before anything opens it (W32-TERM-CWD-UNC).
+    #[cfg(windows)]
+    #[test]
+    fn a_share_or_a_device_is_never_taken() {
+        for bad in [
+            // 9;9, in each spelling of a share, a device and a long name.
+            "9;9;\\\\box\\share", "9;9;//box/share", "9;9;\"\\\\box\\share\"", "9;9;/\\box\\share", "9;9;\\/box/share",
+            "9;9;\\\\?\\UNC\\box\\share", "9;9;\\\\?\\C:\\x", "9;9;\\\\.\\pipe\\x", "9;9;\\\\.\\C:\\x", "9;9;\\\\box",
+            // OSC 7: the share in the path, percent-encoded or not, with either separator.
+            "7;file:////box/share", "7;file://///box/share", "7;file:///\\\\box\\share", "7;file:///%5C%5Cbox%5Cshare",
+            "7;file:///%2F%2Fbox/share", "7;file:///%5C/box/share", "7;file:///\\\\?\\UNC\\box\\share", "7;file:///\\\\.\\pipe\\x",
+            "7;kitty-shell-cwd:////box/share",
+            // Whatever host is named: this machine's name or `localhost' is followed here.
+            "7;file://localhost//box/share", "7;file://LOCALHOST/\\\\box\\share", "7;file://here//box/share",
+            // Authorities that are no host at all.
+            "7;file://\\\\box\\share", "7;file:/\\\\box\\share", "7;file:\\\\box\\share",
+        ] {
+            assert_eq!(decode(bad), None, "{bad}");
+        }
+        // Nor the folder a program asks to be resumed in (OSC 7577).
+        for cwd in ["//box/share", "/\\box\\share", "%2F%2Fbox/s", "/%5Cbox/s"] {
+            let Some(Osc::Resume { resume: Some(resume), .. }) = decode(&format!("7577;token=t;cmd=x;cwd={cwd}")) else { panic!("{cwd}") };
+            assert_eq!(resume.directory, None, "{cwd}");
         }
     }
 

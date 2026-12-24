@@ -373,6 +373,17 @@ mod tests {
         assert_eq!(side.commands[0].output, Some(at(row, 3)));
     }
 
+    /// A share a program's output names is kept nowhere, so nothing asks the
+    /// system about it; a drive's folder is (osc.rs, W32-TERM-CWD-UNC).
+    #[cfg(windows)]
+    #[test]
+    fn a_share_in_the_output_is_kept_nowhere() {
+        let (side, _) = tapped(80, &[b"\x1b]9;9;\\\\box\\share\x07", b"\x1b]7;file:////box/share\x1b\\", b"\x1b]7;file://here//box/s\x07"]);
+        assert_eq!(side.reported_cwd, None);
+        let (side, _) = tapped(80, &[b"\x1b]9;9;\\\\box\\share\x07\x1b]9;9;C:\\Users\x07"]);
+        assert_eq!(side.reported_cwd, Some(("C:/Users".into(), None)));
+    }
+
     #[test]
     fn osc7_owns_the_directory_until_the_foreground_changes() {
         let mut dir = Directory::new(Some("/home/me".into()));
