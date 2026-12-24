@@ -98,7 +98,9 @@ mod tests {
                 // UNSAFE(std raises no console event)
                 // SAFETY: group 0, every process on this process's console, which is its own alone.
                 unsafe { GenerateConsoleCtrlEvent(event, 0) };
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                // Windows runs the routines on a thread it makes: time for a
+                // loaded machine, so `bare` ends before it could say it lived.
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
             println!("SURVIVED woken={} termination={:?}", woken.load(Ordering::SeqCst), super::super::process::termination_signal(true));
             return;
