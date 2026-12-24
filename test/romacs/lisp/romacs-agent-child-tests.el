@@ -136,5 +136,82 @@
               (should-not asked))))
       (delete-process process))))
 
+;;; Stopping a child supervisor
+
+(defmacro romacs-agent-child-tests--stopping (system attributes &rest body)
+  "BODY on SYSTEM with a running `child' session `session', its connection
+`process', and its `host.json' naming a supervisor 4242 that is not this
+editor's child (the last run's, say) and harness 4343; `process-attributes'
+is the function ATTRIBUTES, and `signal-process' answers 0 and keeps each
+call, first last, in `signals'."
+  (declare (indent 2))
+  `(let* ((system-type ,system)
+          (romacs-agent-host-supervision 'child)
+          (process (make-pipe-process :name "romacs-agent-child-stop" :noquery t))
+          (session (romacs-agent-child-tests--session :connection process :state 'running))
+          (signals nil))
+     (unwind-protect
+         (progn
+           (with-temp-file (expand-file-name "host.json" (romacs-agent-dir session))
+             (insert "{\"pid\": 4242, \"harness\": 4343}"))
+           (cl-letf (((symbol-function 'process-attributes) ,attributes)
+                     ((symbol-function 'signal-process) (lambda (target signal) (push (list target signal) signals) 0)))
+             ,@body))
+       (delete-process process)
+       (delete-directory (romacs-agent-dir session) t))))
+
+(defun romacs-agent-child-tests--unlisted (_pid)
+  "`process-attributes' as Windows answers it (prims/system_process.rs)."
+  (error "The system's processes are not available on Windows yet"))
+
+(ert-deftest romacs-agent-child-stop-ends-the-supervisor-s-job-on-windows ()
+  ;; TERM to the editor's own child ends its job: the supervisor, its
+  ;; harness and all they started.  No process group is asked for, and no
+  ;; number `host.json' gives, which may be another run's.
+  (romacs-agent-child-tests--stopping 'windows-nt #'romacs-agent-child-tests--unlisted
+    (romacs-agent--stop-harness session)
+    (should (equal signals (list (list process 'TERM))))))
+
+(ert-deftest romacs-agent-child-stop-needs-no-host-json-on-windows ()
+  ;; A run just launched has not written `host.json' yet.
+  (romacs-agent-child-tests--stopping 'windows-nt #'romacs-agent-child-tests--unlisted
+    (delete-file (expand-file-name "host.json" (romacs-agent-dir session)))
+    (romacs-agent--stop-harness session)
+    (should (equal signals (list (list process 'TERM))))))
+
+(ert-deftest romacs-agent-child-stop-still-ends-a-leader-s-group-elsewhere ()
+  (romacs-agent-child-tests--stopping 'gnu/linux (lambda (pid) (and (eql pid 4242) '((pgrp . 4242))))
+    (romacs-agent--stop-harness session)
+    (should (equal (reverse signals) '((-4242 TERM) (4343 TERM))))))
+
+(ert-deftest romacs-agent-child-stop-leaves-a-detached-supervisor-to-its-stop-on-windows ()
+  ;; A detached one outlives this editor: it is asked to stop, never signalled.
+  (romacs-agent-child-tests--stopping 'windows-nt #'romacs-agent-child-tests--unlisted
+    (let ((asked nil))
+      (setf (romacs-agent-options session) (list :supervision 'detached))
+      (cl-letf (((symbol-function 'romacs-agent--stop-apart) (lambda (stopped &rest _) (push stopped asked))))
+        (romacs-agent--stop-harness session))
+      (should (equal asked (list session)))
+      (should-not signals))))
+
+(ert-deftest romacs-agent-child-relaunch-goes-on-once-stopped-on-windows ()
+  ;; A model switch, a relaunch, a rollback and a renewal stop the harness
+  ;; this way, then start the next one.
+  (romacs-agent-child-tests--stopping 'windows-nt #'romacs-agent-child-tests--unlisted
+    (let ((next nil))
+      (romacs-agent--stop-then session (lambda () (setq next t)))
+      (should next)
+      (should (equal signals (list (list process 'TERM)))))))
+
+(ert-deftest romacs-agent-child-stop-is-ended-only-once-its-supervisor-is ()
+  ;; Stopped, it reads ended only when its supervisor has gone: here its
+  ;; connection still runs, so the TERM's sentinel will say so.
+  (romacs-agent-child-tests--stopping 'windows-nt #'romacs-agent-child-tests--unlisted
+    (cl-letf (((symbol-function 'romacs-agent-watch-stop) #'ignore)
+              ((symbol-function 'romacs-agent--set-stopped) #'ignore))
+      (romacs-agent-stop session)
+      (should (equal signals (list (list process 'TERM))))
+      (should (eq (romacs-agent-state session) 'running)))))
+
 (provide 'romacs-agent-child-tests)
 ;;; romacs-agent-child-tests.el ends here

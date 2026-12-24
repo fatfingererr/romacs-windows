@@ -458,6 +458,12 @@ supervisor and what it started (`romacs-agent--term-detached')."
         ((and (eq system-type 'windows-nt) (romacs-agent--detached-p session))
          ;; Attached, while it starts, may be to a notes-only host it waits for.
          (romacs-agent--stop-apart session (eq (romacs-agent-state session) 'starting)))
+        ;; This editor's own child on Windows, which has no process groups
+        ;; and lists no processes (`process-attributes' signals there): TERM
+        ;; to the process ends its job, which holds all its supervisor
+        ;; started; `host.json' may still be the last run's.
+        ((and (eq system-type 'windows-nt) (process-live-p (romacs-agent-connection session)))
+         (signal-process (romacs-agent-connection session) 'TERM))
         ;; Detached, only while attached: the pids are then the live
         ;; supervisor's, not ones an ended one left for others to reuse.
         ((process-live-p (romacs-agent-connection session))
