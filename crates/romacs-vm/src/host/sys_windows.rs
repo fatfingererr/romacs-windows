@@ -504,6 +504,18 @@ pub(super) fn handle_console_events(routine: unsafe extern "system" fn(u32) -> i
     status(unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(routine), 1) })
 }
 
+// Libraries.
+
+/// Take the current directory out of the default search for a library a
+/// program names alone (`SetDllDirectoryW("")`): the program's folder, the
+/// system's and PATH stay. Children inherit it, for the libraries their
+/// start loads.
+pub(super) fn library_search_without_current_directory() -> io::Result<()> {
+    // UNSAFE(std has no setting of the library search)
+    // SAFETY: an empty NUL-terminated wide string, read during the call only.
+    status(unsafe { windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW([0u16].as_ptr()) })
+}
+
 // The user database, which is by number on Unix. Windows numbers no
 // account, and who runs this process is `identity::own_account`'s answer.
 
@@ -547,6 +559,40 @@ mod tests {
         assert_eq!(console_event(CTRL_LOGOFF_EVENT), ConsoleEvent::Other);
         assert_eq!(console_event(CTRL_SHUTDOWN_EVENT), ConsoleEvent::Other);
         assert!(CLOSE_HELD > Duration::from_secs(5));
+    }
+
+    /// A library planted in the current folder is loaded until the library
+    /// search is narrowed (`library_search_without_current_directory`), and
+    /// not after. The change is the whole process's, so a child of its own,
+    /// started in a folder of its own, makes it.
+    #[test]
+    fn a_library_in_the_current_folder_is_found_no_more() {
+        const PLANTED: &str = "ROMACS_PLANTED_LIBRARY";
+        if let Some(name) = std::env::var_os(PLANTED) {
+            let load = || {
+                // UNSAFE(a library's load runs its DllMain, so libloading's call is unsafe)
+                // SAFETY: a copy of Windows's own msimg32.dll, whose DllMain touches nothing of this process's.
+                unsafe { libloading::Library::new(&name) }.is_ok()
+            };
+            let before = load();
+            library_search_without_current_directory().unwrap();
+            println!("PLANTED before={before} after={}", load());
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("romacs-dll-search-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = format!("romacs-planted-{}.dll", std::process::id());
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("msimg32.dll");
+        std::fs::copy(system, folder.join(&name)).unwrap();
+        let test = format!("{}::a_library_in_the_current_folder_is_found_no_more", module_path!().split_once("::").unwrap().1);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture", "--test-threads", "1"]).current_dir(&folder).env(PLANTED, &name)
+            .output().unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+        // Found there before the call, so the probe can tell; not after it.
+        assert!(stdout.contains("PLANTED before=true after=false"), "{stdout}");
     }
 
     #[test]

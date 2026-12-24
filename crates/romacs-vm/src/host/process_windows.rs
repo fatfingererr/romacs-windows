@@ -1,5 +1,6 @@
 //! `process.rs`'s Windows half: how a live session ends when its console
-//! closes. The Windows calls are `sys_windows.rs`'s; what is noted here is
+//! closes, and where the process looks for a library it names alone. The
+//! Windows calls are `sys_windows.rs`'s; what is noted here is
 //! `process.rs`'s own termination.
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -52,6 +53,19 @@ extern "system" fn console_routine(event: u32) -> i32 {
         }
         sys::ConsoleEvent::Other => 0,
     }
+}
+
+/// No library a program names alone is looked for in the current directory
+/// any more, where a file opened from a folder, or a shell's directory,
+/// could have planted one (`vulkan-1.dll` on a system without it); the
+/// program's folder, the system's and PATH stay. To be the first thing a
+/// program does, before it loads a library by name.
+///
+/// # Errors
+/// Windows's refusal.
+// HOST(escape): the process's library search, which its children inherit at their start
+pub fn library_search_without_current_directory() -> io::Result<()> {
+    sys::library_search_without_current_directory()
 }
 
 #[cfg(test)]

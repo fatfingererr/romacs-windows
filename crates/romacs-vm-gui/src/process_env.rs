@@ -2,8 +2,14 @@
 
 /// Set it: the Vulkan driver reads `RADV_PERFTEST` when the display makes its
 /// instance, and this program's own Rust finds the user's files under `HOME`,
-/// which Windows starts a program without. To be main's first statement.
+/// which Windows starts a program without. On Windows first take the current
+/// folder out of the library search, before the display loads any library by
+/// name (wgpu's `vulkan-1.dll`). To be main's first statement.
 pub fn prepare() {
+    #[cfg(windows)]
+    if let Err(error) = romacs_vm::host::library_search_without_current_directory() {
+        eprintln!("romacs: the current folder stays in the library search: {error}");
+    }
     let perftest = romacs_renderer_wgpu::gpu_policy::radv_perftest(std::env::var("RADV_PERFTEST").ok().as_deref()).map(Into::into);
     for (name, value) in [("RADV_PERFTEST", perftest), ("HOME", romacs_vm::host::missing_home())] {
         let Some(value) = value else { continue };
