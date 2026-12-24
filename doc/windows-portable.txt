@@ -1,14 +1,31 @@
-Romacs for Windows: developer preview
-=====================================
+Romacs for Windows 0.3.0-win.alpha.1 (Alpha)
+============================================
 
-A Lisp machine and editor, with Claude Code and Codex sessions inside it.
-This is a preview for developers, not a public release. Keep copies of files
-you care about.
+A Lisp machine and editor, with Claude Code and Codex sessions inside it:
+a friendly downstream Windows port of Romacs (github.com/romacs-org/romacs),
+built on upstream's release v0.3.0. Not an official Romacs release.
 
-Needs: 64-bit (x86-64) Windows 10, version 1903, or later. Tried on Windows 11
-Home, build 26300, on one computer with the maker's graphics drivers; nothing
-else has been tried. Nothing has to be installed: the C runtime these programs
-use is part of Windows.
+This is an Alpha. Expect defects and keep copies of files you care about.
+
+Needs: 64-bit (x86-64) Windows 11 and a graphics driver the editor can draw
+with. It is tested on Windows 11 only; the release notes name the builds.
+Windows 10 and Windows 11 before 24H2 are not tested. Nothing has to be
+installed: the C runtime these programs use is part of Windows.
+
+Check it
+--------
+Before running anything from this zip, check the zip itself against the
+signed SHA256SUMS published with it, as the download page shows:
+  https://fatfingererr.github.io/romacs-windows/#verify
+Compare the signing key's fingerprint with the one on that page or in the
+fork's README, not with a file that came with the zip. Checking the signature
+needs ssh-keygen 8.1 or later, from Windows's optional OpenSSH Client; the
+page says what to do without it. BUILD-INFO.txt names the commit, the tree
+and the sums of these programs.
+
+The programs have no Authenticode signature, so Windows may warn that the
+publisher is unknown. A good SHA256SUMS signature does not change that
+warning; it tells you the files are the ones the project published.
 
 Start
 -----
@@ -16,8 +33,10 @@ Start
    C:\Users\You\Romacs. Any name will do, spaces included.
 2. Open romacs.cmd.
 
-A console window opens with the editor. Leave it open: closing it closes
-Romacs. Windows may warn that the program is not signed; it is not.
+A console window opens with the editor. Leave it alone. Ctrl-C typed in
+it ends nothing. Closing it ends Romacs without asking about unsaved
+buffers; their text is kept, and offered back when Romacs next starts, if
+Romacs ends within the few seconds Windows gives it. Quit with C-x C-c.
 
 Romacs writes nothing in its own folder. Your settings, history and agent
 sessions are under your user folder.
@@ -28,6 +47,10 @@ sessions are under your user folder.
 
 The first C-g asks a program Romacs waits for to stop. One that does not is
 ended by the second.
+
+If Romacs is killed or crashes, the next start brings back unsaved text from
+its last checkpoint, written after 15 seconds of idleness. Signing out or
+shutting down Windows ends Romacs the same way: save first.
 
 Agents
 ------
@@ -48,7 +71,9 @@ your init file before you start one:
 
   (setq romacs-agent-approval-policy 'allow)
 
-None of this is a sandbox: agents run as you, with all your rights.
+None of this is a sandbox: agents run as you, with all your rights. Romacs's
+private connections admit your Windows account, from any of its sign-ins,
+and no other account.
 
 Claude Code is used unless your init file names others:
 
@@ -96,17 +121,33 @@ ssh that comes with Windows. It ends when the connection does.
 
 What Windows itself keeps to itself: the mouse in terminal programs, and
 curly underlines. The terminal's folder follows `cd' only where the shell
-reports it, as Microsoft describes for Windows Terminal.
+reports it, as Microsoft describes for Windows Terminal, and only to a folder
+on a drive, never to a network share a program names (\\server\share). A
+drive letter mapped to a share is followed.
+
+`M-x shell' runs your command prompt in a buffer, and `M-x eshell' a shell
+written in Lisp.
 
 Not there yet on Windows
 ------------------------
 Terminals that outlive Romacs, network connections from Lisp (and so packages
-from archives, and mail), the browser, worker machines and saved images of the
-machine, which make starting faster on Linux. Romacs says so when you ask for
-one, and in a PDF file's window.
+from archives, and mail), the browser, opening links in a web browser, worker
+machines and saved images of the machine, which make starting faster on
+Linux. Romacs says so when you ask for one, and in a PDF file's window.
 
 Text that older console programs write in the language of the system, such as
 Chinese from `dir', may show wrong. Programs that write UTF-8 are right.
+
+Moving a file onto WSL's \\wsl.localhost share fails and keeps the
+original; so may moving one onto a FAT or exFAT drive.
+
+Problems
+--------
+Report problems with this Windows build at
+  https://github.com/fatfingererr/romacs-windows/issues
+with your Windows version (winver) and the first lines of BUILD-INFO.txt.
+Please send no settings, session journals or histories: they may hold private
+text.
 
 Licence
 -------
@@ -117,4 +158,5 @@ Portions of this software are copyright (C) 2023 The FreeType Project
 (www.freetype.org). All rights reserved. The tables in share\romacs\lisp made
 from the Unicode Character Database are under Unicode's licence (Unicode-3.0,
 whose text is in licenses\THIRD-PARTY.txt).
+The complete corresponding source is published beside this zip.
 BUILD-INFO.txt names the source revision these programs were built from.

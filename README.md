@@ -3,10 +3,7 @@
 A native Windows port of [Romacs](https://github.com/romacs-org/romacs), the
 Lisp machine in Rust with Emacs Lisp as its runtime.  The same evaluator,
 collector, GPU display and agent orchestration as on Linux, built with MSVC
-and running on Windows itself, with no WSL, MSYS2 or Cygwin at run time.  This
-is a downstream fork: Romacs is developed upstream, on Linux.  It is a
-developer preview, so nothing is released yet, and whatever Linux Romacs has
-that Windows does not have yet is marked **TBD**.
+and running on Windows itself, with no WSL, MSYS2 or Cygwin at run time.  This is a friendly downstream fork: Romacs is developed upstream, on Linux, and this fork follows its releases, keeping its own changes to what Windows needs.  It is not an official Romacs release.  The first Windows Alpha, **0.3.0-win.alpha.1**, is built on upstream's v0.3.0; whatever Linux Romacs has that Windows does not have yet is marked **TBD**.
 
 - **Native Windows editor.**  `romacs-vm-gui.exe` opens a `winit` window and
   draws through `wgpu` on Vulkan from its own render thread, finds fonts in
@@ -35,29 +32,30 @@ that Windows does not have yet is marked **TBD**.
   `PATH` or the current directory; Lisp's foreign-call tests have not been run
   on Windows yet.
 
-## Where it stands (21 December 2026)
+## Where it stands (0.3.0-win.alpha.1)
 
-`windows/master` carries the port, on upstream's v0.3.0, built with the
-hybrid C runtime: Microsoft's compiler runtime inside the programs, the
-Universal CRT Windows's own.  Since the first preview:
+**[0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1)**, the first
+Alpha, on upstream's v0.3.0, built with the hybrid C runtime: Microsoft's compiler runtime inside the programs, the Universal
+CRT Windows's own.  It is tested on Windows 11 only; the release notes name the builds.  Windows 10 and Windows 11 before 24H2
+are not tested.
 
-- **Terminals.**  `M-x romacs-term`, the agents' terminals and terminals on
-  remote machines run on Windows's own pseudoconsole (ConPTY), with
-  upstream's helper, protocol and drawing.  The shell is the user's command
-  prompt (`ComSpec`) unless `romacs-term-shell` names another.  TBD:
-  terminals that outlive the editor, which on Linux `romacs-keeper` keeps.
-- **Remote files.**  `/ssh:` through Windows's own OpenSSH (below).
-- **Agents.**  Romacs's tools for the harnesses, delegation across
-  worktrees and sessions that outlive the editor, over named pipes (below).
-- **In review, not on this branch.**  How deep a Lisp form may nest decided
-  by one count, the same on every thread and build, rather than by the
-  native stack left: branch `windows/lisp-stack-root`, unsigned.
+| | Alpha 1 |
+| --- | --- |
+| Editor: GPU window, Windows fonts with CJK fallback, IME, clipboard, saving with ACLs, locks and backups | yes |
+| Emacs Lisp: evaluator, collector, compiler, one bounded native stack | yes |
+| Processes, `M-x shell` (`cmd.exe`, MSYS2 bash), `M-x eshell` | yes |
+| Terminals on ConPTY (`M-x romacs-term`), here and over `/ssh:` | yes; a terminal does not follow a shell into a network share |
+| Remote files, `/ssh:` through Windows's OpenSSH | yes |
+| Agents: Claude Code and Codex sessions, approvals (Romacs asks first by default), board, journal | yes |
+| Romacs's MCP tools, delegation across worktrees | yes, over named pipes |
+| Sessions that outlive the editor | opt-in (`romacs-agent-host-supervision`); by default sessions end with the editor |
+| Unsaved text recovered after a crash (last checkpoint) | yes |
+| Opening links in a web browser | TBD |
+| Installer, Authenticode signature | no: a portable zip; the release is signed with an SSH key |
+| World images, worker VMs, terminals that outlive the editor | TBD |
+| Network from Lisp (package archives, mail), the browser, PDF | TBD |
 
-Next: crash checkpoints, the checks only an optimized build can make, and
-the portable Alpha.
-
-For Romacs's design and repository layout, see
-[ARCHITECTURE.md](ARCHITECTURE.md).
+Known limitations: [the release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1).
 
 ## Comparison with similar programs on Windows
 
@@ -134,9 +132,26 @@ figures.
 
 ## Install
 
-TBD.  No Windows package is released yet.  The installer and the portable zip
-will be published on the [download page](https://fatfingererr.github.io/romacs-windows/),
-with their checksums and signature.  For Linux, see upstream's README.
+Download the portable zip from the
+[download page](https://fatfingererr.github.io/romacs-windows/) or the
+[release](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1), check it, extract it
+anywhere, and open `romacs.cmd`.  Nothing is installed, and no administrator rights are needed.  Leave the console window that
+opens with it alone: Ctrl-C there ends nothing, and closing it ends Romacs without asking about unsaved buffers, keeping their
+text for its next start if it ends within the few seconds Windows gives it; quit with `C-x C-c`.
+
+Every release has a `SHA256SUMS` signed with the project's SSH key:
+
+    fingerprint  SHA256:1p7sp4NUDhF7aKdFRmo/kRXN20sylu1dOS1V3dFMIOY
+    public key   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPI+kBVtf7X34ZJatUQY2t1CRlVzZwEi26EBnqKI6X7j
+
+Compare the fingerprint `ssh-keygen -Y verify` prints with this one, not with a file from the release.  `ssh-keygen` 8.1 or
+later is part of Windows's optional OpenSSH Client; the download page shows how to tell whether you have it, and what to do if
+not.  The release commit and tag also carry Git signatures (GitHub shows them Verified).  The programs have no Authenticode
+signature, so Windows warns that the publisher is unknown.
+
+The complete corresponding source, every Rust package included, is published beside the zip.
+
+For Linux, see upstream's README.
 
 ## Build and run
 
@@ -169,5 +184,11 @@ target\x86_64-pc-windows-msvc\release\romacs-vm-gui.exe --loadup
 
 The executable finds its Lisp in the checkout it was built from.  Without
 `--loadup` it opens Romacs's own workspace instead of GNU's loadup.
+
+## Problems and questions
+
+Windows problems with a release: https://github.com/fatfingererr/romacs-windows/issues.  Please give your Windows version
+(`winver`), your graphics adapter, and the first lines of the release's `BUILD-INFO.txt`; do not attach settings, session
+journals or histories.  Anything that also happens on Linux belongs [upstream](https://github.com/romacs-org/romacs/issues).
 
 See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.

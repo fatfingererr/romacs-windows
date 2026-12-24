@@ -181,13 +181,16 @@ commit tracks, under that folder, and each package of =Cargo.lock= in
 =vendor= with the checksum the lock gives it.
 
 =cargo vendor= copies every package of =Cargo.lock=, for every system, and the
-git ones at their commits: some 700 MB unpacked and 110 MB packed, as
-measured on 17 December 2026. FreeType's, jemalloc's, SQLite's and the other C
-sources are in their packages. The configuration =cargo vendor= prints goes
-into the archive's own =.cargo/config.toml=, where Cargo finds =vendor= beside
-it; so the script builds from it with no network, =--offline= added to its
-words. These steps have not been run yet: the first release runs them, and
-this section is corrected then.
+git ones at their commits: 596 packages, 869 MB unpacked and 179 MB packed, as
+made for the first release candidate (24 December 2026). FreeType's,
+jemalloc's, SQLite's and the other C sources are in their packages. The
+configuration =cargo vendor= prints goes into the archive's own
+=.cargo/config.toml=, where Cargo finds =vendor= beside it. So, unpacked
+elsewhere, the source builds with no network by the script run as it is:
+Cargo takes every package from =vendor= (seen with an empty =CARGO_HOME=:
+=cargo metadata --locked --offline= resolves the whole graph). Do not add
+=--offline= through =-Cargo=: a build with =-Cargo= runs no dispatch reading,
+so no package is made of it.
 
 * Check what was made
 
