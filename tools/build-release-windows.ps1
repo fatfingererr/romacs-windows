@@ -3,8 +3,8 @@
 #   powershell -ExecutionPolicy Bypass -File tools\build-release-windows.ps1 [-Drive R:] [-Jobs N] [-Cargo "ARG ..."]
 #
 # It is Cargo's own release build of romacs-vm-gui and romacs-mcp, with what Windows needs round it:
-# - FreeType 2, which Windows does not bring, made once from the freetype-sys package's own sources into
-#   target\windows-freetype with /MT and found there by pkg-config;
+# - FreeType 2, which Windows does not bring, made from the freetype-sys package's own sources with /MT, once for each
+#   version of it and recipe, into target\windows-freetype-VERSION-RECIPE, and found there by pkg-config;
 # - the hybrid C runtime, which .cargo/config.toml sets for every Windows build: Microsoft's compiler runtime linked in
 #   (+crt-static; FreeType's /MT and Cargo's own C parts follow it), the Universal CRT Windows's own (ucrt.lib); so nothing
 #   may replace that file's flags (RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS), and this script's own are joined to them (--config);
@@ -14,7 +14,7 @@
 # It installs nothing, and changes nothing outside target but the drive, which it takes away again. Run it with -File: it
 # changes its own process's environment.
 param([string]$Drive='R:',[int]$Jobs=1,[string]$Msys='C:\msys64',[string]$Cargo)
-$ErrorActionPreference='Stop'; $repo=(Resolve-Path "$PSScriptRoot\..").Path; $triple='x86_64-pc-windows-msvc'; $freetype="$repo\target\windows-freetype"
+$ErrorActionPreference='Stop'; $repo=(Resolve-Path "$PSScriptRoot\..").Path; $triple='x86_64-pc-windows-msvc'
 
 function Import-Msvc {
   $where="${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -52,6 +52,13 @@ function Build-FreeType {
   # 26.1.20 is libtool's number of FreeType 2.13.2, which the package's build script asks for.
   [IO.File]::WriteAllText("$freetype\lib\pkgconfig\freetype2.pc","prefix=`${pcfiledir}/../..`nName: FreeType 2`nDescription: made by tools/build-release-windows.ps1`nVersion: 26.1.20`nLibs: -L`${prefix}/lib -lfreetype`nCflags: -I`${prefix}/include`n")
 }
+
+# FreeType's folder is named for what it is made of: freetype-sys's version and checksum in Cargo.lock, and Build-FreeType's own
+# text. A changed package or recipe makes a new library; an old one is never taken for it.
+$lock=[regex]::Match((Get-Content "$repo\Cargo.lock" -Raw),'name = "freetype-sys"\r?\nversion = "([^"]+)"\r?\nsource = "[^"]*"\r?\nchecksum = "([0-9a-f]{64})"')
+if (-not $lock.Success) { throw 'Cargo.lock names no freetype-sys of a registry' }
+$recipe=[Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("$($lock.Groups[1].Value) $($lock.Groups[2].Value)`n$(${function:Build-FreeType})"))
+$freetype="$repo\target\windows-freetype-$($lock.Groups[1].Value)-$(([BitConverter]::ToString($recipe) -replace '-','').Substring(0,12).ToLower())"
 
 foreach ($tool in 'cargo','rustc') { if (-not (Get-Command $tool -EA SilentlyContinue)) { throw "$tool is not on PATH" } }
 foreach ($tool in "$Msys\usr\bin\sh.exe","$Msys\ucrt64\bin\mingw32-make.exe","$Msys\ucrt64\bin\pkg-config.exe") { if (-not (Test-Path $tool)) { throw "$tool is needed (doc/windows-build.org)" } }

@@ -93,8 +93,10 @@ What the script sets, and why:
   runtime: they run here, and never go out.
 - *FreeType* is made once, in the C++ tools' environment, which Cargo itself
   does not get, from the sources in the =freetype-sys= package that
-  =Cargo.lock= names, with =/MT= into =target\windows-freetype=. It has no PNG,
-  so colour bitmap glyphs are not drawn. Remove the folder to make it again.
+  =Cargo.lock= names, with =/MT=, into =target\windows-freetype-VERSION-RECIPE=:
+  one folder for each version of the package and each recipe, so a changed one
+  is made again and an old one never taken for it. It has no PNG, so colour
+  bitmap glyphs are not drawn.
 - *jemalloc* is built by its package from =crates/vendor/tikv-jemalloc-sys=. It
   needs =sh= and =mingw32-make=. MSYS2 stands last on =PATH=.
 - *Paths*: the checkout is drive =R:= while it builds (=-Drive= names another),
@@ -154,8 +156,10 @@ The tool stops, and says why, when
   reading was not made on this checkout's tree (the second line of
   =dispatch-verified.txt=); or the archive does not hold this commit whole:
   each file Git tracks with the commit's bytes under one folder named for it,
-  nothing else of the checkout's, =.cargo/config.toml= only added to, and
-  =vendor/=. BUILD-INFO.txt then says all three are of one tree;
+  nothing else of the checkout's, =.cargo/config.toml= only added to, and in
+  =vendor/= exactly the packages of =Cargo.lock=, each holding the files its
+  =.cargo-checksum.json= lists with the bytes it lists. BUILD-INFO.txt then
+  says all three are of one tree;
 - a package in the programs has no licence text of its own, in it or in
   =etc/third-party/LICENSES= (each fetched from the package's repository at the
   commit of its release, as =SOURCES.tsv= there says).
@@ -169,16 +173,17 @@ the zip, then named to the tool (=--source=), which gives its sum in
 BUILD-INFO.txt:
 
 #+begin_src sh
-C=$(git rev-parse --short=12 HEAD)
-git -c core.autocrlf=false archive --prefix=romacs-$C/ $C | tar -x -C OUT
+C=$(git rev-parse HEAD | cut -c1-12)
+git -c core.autocrlf=false archive --prefix=romacs-$C/ HEAD | tar -x -C OUT
 cd OUT/romacs-$C && cargo vendor --locked --versioned-dirs vendor >> .cargo/config.toml
 cd .. && tar -czf romacs-$C-source.tar.gz romacs-$C
 #+end_src
 
-The folder is named for 12 digits of the commit, and the files keep the
-commit's bytes (=core.autocrlf= off), as the tool checks them: each file the
-commit tracks, under that folder, and each package of =Cargo.lock= in
-=vendor= with the checksum the lock gives it.
+The folder is named for the commit's first 12 digits (=--short= may give
+more), and the files keep the commit's bytes (=core.autocrlf= off), as the
+tool checks them: each file the commit tracks, under that folder, and each
+package of =Cargo.lock= in =vendor= with the checksum the lock gives it and
+every file of it as its =.cargo-checksum.json= has it.
 
 =cargo vendor= copies every package of =Cargo.lock=, for every system, and the
 git ones at their commits: 596 packages, 869 MB unpacked and 179 MB packed, as

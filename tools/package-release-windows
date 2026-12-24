@@ -273,14 +273,29 @@ def vendor_wanted():
 VENDOR_CONFIG = re.compile(r'\s*(#.*|\[source\.[^\]]+\]|(replace-with|directory|git|rev|branch|tag|registry) = ".*")?\s*')
 
 
+def vendor_unlike(listed, found):
+    """Why a vendored package's files, FOUND (each relative path to its
+    SHA-256), are not those its `.cargo-checksum.json' lists, LISTED, or None."""
+    for path in sorted(set(listed) | set(found)):
+        if path not in found:
+            return f'{path} is listed and missing'
+        if path not in listed:
+            return f'{path} is in it and not listed'
+        if listed[path] != found[path]:
+            return f'{path} is not of the listed bytes'
+    return None
+
+
 def source_holds(source):
     """Why SOURCE, the .tar.gz of a release's corresponding source, does not
     hold this checkout's commit whole, or None.  It holds it as `git archive'
     lays it out under one folder named for the commit (`romacs-' and 12 of
     its digits): each file Git tracks, of the commit's bytes, but
     `.cargo/config.toml', to which only the vendor configuration is added
-    (`VENDOR_CONFIG'); nothing else of the checkout's; and in `vendor/' each
-    package of the commit's Cargo.lock, of its checksum (`vendor_wanted';
+    (`VENDOR_CONFIG'); nothing else of the checkout's; and in `vendor/'
+    exactly the packages of the commit's Cargo.lock, each of its checksum
+    and each holding the files its `.cargo-checksum.json' lists, of the
+    bytes it lists, and no other (`vendor_wanted', `vendor_unlike';
     doc/windows-build.org)."""
     commit = run('git', 'rev-parse', 'HEAD').strip()
     expected = {}
@@ -289,7 +304,7 @@ def source_holds(source):
         _, kind, oid = meta.split()
         if kind == 'blob':
             expected[path] = oid
-    top, seen, vendored = f'romacs-{commit[:12]}/', set(), {}
+    top, seen, vendored, files = f'romacs-{commit[:12]}/', set(), {}, {}
     try:
         with tarfile.open(source, 'r:gz') as packed:
             for member in packed:
@@ -297,9 +312,16 @@ def source_holds(source):
                     return f'{member.name} is outside its folder {top}'
                 path = member.name[len(top):]
                 parts = path.split('/')
-                if len(parts) == 3 and parts[0] == 'vendor' and parts[2] == '.cargo-checksum.json' and member.isfile():
-                    vendored[parts[1]] = json.loads(packed.extractfile(member).read()).get('package')
-                if member.isdir() or path in ('', 'vendor') or path.startswith('vendor/'):
+                if parts[0] == 'vendor' and not member.isdir():
+                    if len(parts) < 3 or not member.isfile():
+                        return f'{path} is in its vendor/ and is no file of a package'
+                    data = packed.extractfile(member).read()
+                    if len(parts) == 3 and parts[2] == '.cargo-checksum.json':
+                        vendored[parts[1]] = json.loads(data)
+                    else:
+                        files.setdefault(parts[1], {})['/'.join(parts[2:])] = hashlib.sha256(data).hexdigest()
+                    continue
+                if member.isdir() or path == '':
                     continue
                 if path not in expected:
                     return f'{path} is in it and not in commit {commit}'
@@ -318,9 +340,18 @@ def source_holds(source):
     missing = sorted(set(expected) - seen)
     if missing:
         return f'{len(missing)} files of commit {commit} are not in it, {missing[0]} first'
-    unvendored = sorted(folder for folder, checksum in vendor_wanted().items() if folder not in vendored or vendored[folder] != checksum)
+    wanted = vendor_wanted()
+    unvendored = sorted(folder for folder, checksum in wanted.items() if folder not in vendored or vendored[folder].get('package') != checksum)
     if unvendored:
         return f'{len(unvendored)} packages of its Cargo.lock are not in its vendor/ as the lock has them, {unvendored[0]} first'
+    extra = sorted((set(vendored) | set(files)) - set(wanted))
+    if extra:
+        return f'{len(extra)} folders of its vendor/ are no package of its Cargo.lock, {extra[0]} first'
+    for folder in sorted(wanted):
+        listed = {path.replace('\\', '/'): digest for path, digest in (vendored[folder].get('files') or {}).items()}
+        why = vendor_unlike(listed, files.get(folder, {}))
+        if why:
+            return f'vendor/{folder}: {why}'
     return None
 
 

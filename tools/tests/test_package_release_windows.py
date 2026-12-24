@@ -152,8 +152,8 @@ class Package(unittest.TestCase):
 
             config = b'[env]\n\n# cargo vendor\n[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "vendor"\n'
             whole = {f'{top}/{name}': data for name, data in files.items()} | {
-                f'{top}/.cargo/config.toml': config, f'{top}/vendor/x-1.0.0/lib.rs': b'',
-                f'{top}/vendor/x-1.0.0/.cargo-checksum.json': ('{"files":{},"package":"%s"}' % crc).encode(),
+                f'{top}/.cargo/config.toml': config, f'{top}/vendor/x-1.0.0/src/lib.rs': b'',
+                f'{top}/vendor/x-1.0.0/.cargo-checksum.json': ('{"files":{"src/lib.rs":"%s"},"package":"%s"}' % (hashlib.sha256(b'').hexdigest(), crc)).encode(),
                 f'{top}/vendor/g-0.1.0/.cargo-checksum.json': b'{"files":{},"package":null}'}
             old = tool.REPO
             tool.REPO = repo
@@ -168,6 +168,11 @@ class Package(unittest.TestCase):
                         ('unvendored', {k: v for k, v in whole.items() if '/vendor/' not in k}, '2 packages of its Cargo.lock'),
                         ('another version', whole | {f'{top}/vendor/x-1.0.0/.cargo-checksum.json': b'{"package":"%s"}' % (b'd' * 64)}, '1 packages of its Cargo.lock'),
                         ('no git package', {k: v for k, v in whole.items() if 'g-0.1.0' not in k}, 'g-0.1.0 first'),
+                        ('vendored file changed', whole | {f'{top}/vendor/x-1.0.0/src/lib.rs': b'fn evil() {}\n'}, 'vendor/x-1.0.0: src/lib.rs is not of the listed bytes'),
+                        ('vendored file missing', {k: v for k, v in whole.items() if not k.endswith('lib.rs')}, 'vendor/x-1.0.0: src/lib.rs is listed and missing'),
+                        ('vendored file unlisted', whole | {f'{top}/vendor/x-1.0.0/build.rs': b''}, 'vendor/x-1.0.0: build.rs is in it and not listed'),
+                        ('vendored stranger', whole | {f'{top}/vendor/y-2.0.0/.cargo-checksum.json': b'{"files":{},"package":null}'}, 'y-2.0.0 first'),
+                        ('loose in vendor', whole | {f'{top}/vendor/notes.txt': b''}, 'vendor/notes.txt is in its vendor/'),
                         ('elsewhere', {k.replace(top, 'romacs-000000000000'): v for k, v in whole.items()}, 'outside its folder')):
                     with self.subTest(name=name):
                         self.assertIn(said, tool.source_holds(archive(f'{name.replace(" ", "-")}.tar.gz', entries)) or '')
