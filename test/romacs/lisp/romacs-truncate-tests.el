@@ -68,5 +68,32 @@
                            '("Another message" "Quit anyway? (y/n)"))))
         (dolist (toast romacs-layer--toasts) (cancel-timer (nth 2 toast)) (kill-buffer (car toast)))))))
 
+(ert-deftest romacs-truncate-a-repeated-toast-keeps-the-timers-in-order ()
+  ;; The same message again shows its toast longer: its timer moves to its
+  ;; place in `timer-list', never staying ahead of a timer due sooner,
+  ;; which would keep every timer behind it from running.
+  (let ((romacs-layer--toasts nil) (romacs-layer--toast-lasting nil) (romacs-layer-toast-timeout 2) (soon nil))
+    (cl-letf (((symbol-function 'romacs-layer--toast-buffer) (lambda () (generate-new-buffer " *toast*")))
+              ((symbol-function 'romacs-layer--toast-area) (lambda () (list nil nil nil nil 40)))
+              ((symbol-function 'romacs-layer--frame) (lambda (_) (selected-frame)))
+              ((symbol-function 'romacs-layer-glass-parameters) #'ignore)
+              ((symbol-function 'modify-frame-parameters) #'ignore)
+              ((symbol-function 'set-window-start) #'ignore)
+              ((symbol-function 'romacs-layer--toast-stack) #'ignore)
+              ((symbol-function 'romacs-layer-hide) #'ignore))
+      (unwind-protect
+          (progn
+            (romacs-layer-toast "Wrote /a/file")
+            (setq soon (run-at-time 5 nil #'ignore))
+            (let ((romacs-layer-toast-timeout 10)) (romacs-layer-toast "Wrote /a/file"))
+            (let ((toast (nth 2 (car romacs-layer--toasts))))
+              (should (= (length romacs-layer--toasts) 1))
+              (should (time-less-p (timer--time soon) (timer--time toast)))
+              (should (< (cl-position soon timer-list) (cl-position toast timer-list)))
+              (should (cl-loop for (a b) on timer-list while b
+                               never (time-less-p (timer--time b) (timer--time a))))))
+        (when soon (cancel-timer soon))
+        (dolist (toast romacs-layer--toasts) (cancel-timer (nth 2 toast)) (kill-buffer (car toast)))))))
+
 (provide 'romacs-truncate-tests)
 ;;; romacs-truncate-tests.el ends here

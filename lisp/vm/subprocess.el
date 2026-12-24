@@ -537,6 +537,20 @@ it, with quits held and `deactivate-mark' kept."
     (setq deactivate-mark old-deactivate-mark)
     (setq romacs--timers-run (1+ romacs--timers-run))))
 
+(defun romacs-timer-postpone (timer seconds)
+  "Make TIMER, an active ordinary one-shot timer, fire SECONDS from now in
+its place in `timer-list', and return that time, so a caller's own
+`timer-set-time' of it changes nothing.  Set where it stands, as
+`timer-set-time' sets it, a later time leaves the list out of order: the
+timer check reads its head first, as keyboard.c's does, and runs no timer
+behind it.  An idle or repeating timer is not for it: it would go on
+`timer-list' with no repetition."
+  (let ((time (timer-relative-time nil seconds)))
+    (cancel-timer timer)
+    (timer-set-time timer time)
+    (timer-activate timer)
+    time))
+
 ;;;; Waiting
 
 ;; `romacs--drain-process', `romacs--wait-reading-process-output' and

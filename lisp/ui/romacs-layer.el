@@ -718,7 +718,7 @@ with `romacs-layer-toast-error'.  The same TEXT, faces and KIND as the newest
 toast shows it longer; past the most toasts, the oldest unheld makes way."
   (if (and (equal-including-properties text (nth 3 (car romacs-layer--toasts))) (eq kind (nth 5 (car romacs-layer--toasts))))
       (timer-set-time (nth 2 (car romacs-layer--toasts))
-                      (timer-relative-time nil (if (get-text-property 0 'romacs-layer-hold text) 1e9 romacs-layer-toast-timeout)))
+                      (romacs-timer-postpone (nth 2 (car romacs-layer--toasts)) (if (get-text-property 0 'romacs-layer-hold text) 1e9 romacs-layer-toast-timeout)))
     (let ((reused nil) (unheld (seq-remove (lambda (toast) (get-text-property 0 'romacs-layer-hold (nth 3 toast))) romacs-layer--toasts)))
       (while (>= (length unheld) (max 1 romacs-layer-toast-max))
         (let ((oldest (car (last unheld))))
