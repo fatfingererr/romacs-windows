@@ -603,6 +603,14 @@ pub fn catch_termination_signals(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -
     Ok(())
 }
 
+/// Note SIGNAL as the termination a host's own way of ending a session
+/// gives (Windows's console close, `process_windows.rs`), as the Unix
+/// handlers note theirs.
+#[cfg(windows)]
+pub(super) fn note_termination(signal: i32) {
+    TERMINATION.store(signal, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// The termination signal `catch_termination_signals' noted since the
 /// last call, taken; `pending' only looks.
 // HOST(take): takes a signal the host delivered: consumed, nonblocking

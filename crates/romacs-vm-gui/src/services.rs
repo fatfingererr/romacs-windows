@@ -66,15 +66,31 @@ pub fn helper(option: String, mut args: std::vec::IntoIter<String>) -> Option<cr
 }
 
 /// Attach a live session's services to VM: the termination signals, which
-/// call WAKE, and the browser and terminal hosts, the browser painting
-/// through SENDER. Windows has the terminal host alone: the window's own close
-/// reaches the session through the display, and the browser's primitives refuse.
+/// call WAKE (on Windows the close of its console, which first quits the
+/// running command; Ctrl-C and Ctrl-Break typed there end nothing), and the
+/// browser and terminal hosts, the
+/// browser painting through SENDER. Windows has the terminal host alone:
+/// the window's own close reaches the session through the display, and the
+/// browser's primitives refuse.
 pub fn attach_hosts(vm: &mut Vm, sender: &Arc<PaintSender>, wake: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
+    // Windows gives a console's close five seconds: a running command is
+    // stopped as a C-g stops it, in its Lisp and at its waits, so `kill-emacs`
+    // comes in time (GNU's `shutdown_handler` sets `quit-flag`). Not as a
+    // native window close (`close_terminal`): that would stop `kill-emacs`'s
+    // own waits too, which only that close's handler acknowledges first.
+    #[cfg(windows)]
+    let ended: Arc<dyn Fn() + Send + Sync> = {
+        let (quit, wake) = (vm.quit_signal(), wake.clone());
+        Arc::new(move || {
+            quit.interrupt();
+            wake();
+        })
+    };
     #[cfg(unix)]
-    {
-        romacs_vm::host::catch_termination_signals(wake.clone()).map_err(|e| e.to_string())?;
-        vm.set_browser_host(Some(Box::new(romacs_vm_gui::browser_service::Service::new(wake.clone()).with_frames(sender.clone()))));
-    }
+    let ended = wake.clone();
+    romacs_vm::host::catch_termination_signals(ended).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    vm.set_browser_host(Some(Box::new(romacs_vm_gui::browser_service::Service::new(wake.clone()).with_frames(sender.clone()))));
     #[cfg(windows)]
     let _ = sender;
     vm.set_terminal_host(Some(Box::new(romacs_vm_gui::terminal::service::Service::with_wake(wake))))

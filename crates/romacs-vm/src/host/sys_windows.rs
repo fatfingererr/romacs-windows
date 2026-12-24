@@ -464,6 +464,46 @@ pub(super) fn signal_text(signal: i32) -> Option<String> {
     Some(text.to_owned())
 }
 
+// The console's control events, Windows's signals to a console program.
+
+/// What a console control event is to a live session.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ConsoleEvent {
+    /// Ctrl-C or Ctrl-Break: keys the user typed in the console window,
+    /// which ends no session (GNU's `ctrl_c_handler`, w32console.c).
+    Interrupt,
+    /// The console window closes: an end, as a terminal's hangup on Unix.
+    Close,
+    /// A logoff or shutdown, which a program with a window is not sent:
+    /// Windows's own routine's (`WM_QUERYENDSESSION`, not handled).
+    Other,
+}
+
+/// What EVENT, a `HandlerRoutine`'s argument, is.
+pub(super) fn console_event(event: u32) -> ConsoleEvent {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT};
+    match event {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => ConsoleEvent::Interrupt,
+        CTRL_CLOSE_EVENT => ConsoleEvent::Close,
+        _ => ConsoleEvent::Other,
+    }
+}
+
+/// How long a routine may hold a close: past the 5 s Windows gives one
+/// before it ends the process, so Windows, never the routine, decides that.
+pub(super) const CLOSE_HELD: Duration = Duration::from_secs(10);
+
+/// Have ROUTINE called, on a thread Windows starts, at each control event of
+/// the console this process shares, before the routine Windows ends a
+/// process with. A routine, never none: `SetConsoleCtrlHandler(NULL, TRUE)`
+/// sets a flag children inherit, and Romacs's children must hear Ctrl-C.
+pub(super) fn handle_console_events(routine: unsafe extern "system" fn(u32) -> i32) -> io::Result<()> {
+    // UNSAFE(std has no console control routine)
+    // SAFETY: ROUTINE is a function of this program, alive as long as the
+    // process, and never removed.
+    status(unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(routine), 1) })
+}
+
 // The user database, which is by number on Unix. Windows numbers no
 // account, and who runs this process is `identity::own_account`'s answer.
 
@@ -496,6 +536,18 @@ pub(super) fn account_names(_: bool) -> Vec<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ctrl-C and Ctrl-Break in the console are no end; its close is one.
+    #[test]
+    fn only_the_console_s_close_ends_a_session() {
+        use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT};
+        assert_eq!(console_event(CTRL_C_EVENT), ConsoleEvent::Interrupt);
+        assert_eq!(console_event(CTRL_BREAK_EVENT), ConsoleEvent::Interrupt);
+        assert_eq!(console_event(CTRL_CLOSE_EVENT), ConsoleEvent::Close);
+        assert_eq!(console_event(CTRL_LOGOFF_EVENT), ConsoleEvent::Other);
+        assert_eq!(console_event(CTRL_SHUTDOWN_EVENT), ConsoleEvent::Other);
+        assert!(CLOSE_HELD > Duration::from_secs(5));
+    }
 
     #[test]
     fn a_span_counts_hundreds_of_nanoseconds() {

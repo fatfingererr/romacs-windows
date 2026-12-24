@@ -30,6 +30,10 @@ mod identity;
 mod inspect;
 mod isolate;
 mod process;
+// `process.rs`'s Windows half: the console's close.
+#[cfg(windows)]
+#[path = "host/process_windows.rs"]
+mod process_windows;
 #[cfg(target_os = "macos")]
 mod proc_table;
 #[cfg(target_os = "macos")]
@@ -164,6 +168,9 @@ pub use process::{
 pub use process::{
     allocate_pty, catch_termination_signals, egid, error_text, euid, gid, kill, open_tty, set_thread_name, set_umask, spawn_child, uid, umask,
 };
+// The console's close, Windows's hangup: its own `catch_termination_signals`.
+#[cfg(windows)]
+pub use process_windows::catch_termination_signals;
 pub(crate) use socket::LOCAL_SOCKET_PATH_MAX;
 pub use socket::{Family, connect, connect_nonblocking, listen, lookup_addresses, resolve};
 // Local sockets, and a session's keeper (`crate::keeper`), which Windows has not.
