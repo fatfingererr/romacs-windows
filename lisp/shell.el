@@ -980,23 +980,25 @@ Make the shell buffer the current buffer, and return it.
        ;; fails or is quit (`comint-exec-hook', the mode, the start file).
        ;; What the buffer had before, which `comint-check-proc' calls not
        ;; alive (a network process may be), is never the one deleted.
+       ;; Upstream's lines inside keep their indentation, so that they stay
+       ;; upstream's (align/check.py counts the lines a fork replaces).
        (let ((ready nil) (old (get-buffer-process buffer)))
          (unwind-protect
              (progn
-               (apply #'make-comint-in-buffer "shell" buffer prog
-                      nil
-                      (if (and xargs-name (boundp xargs-name))
-                          (symbol-value xargs-name)
-                        '("-i")))
-               (shell-mode)
-               (when (file-exists-p startfile)
-                 ;; Wait until the prompt has appeared.
-                 (while (= start-point (point))
-                   (sleep-for 0.1))
-                 (shell-eval-command
-                  (with-temp-buffer
-                    (insert-file-contents startfile)
-                    (buffer-string))))
+       (apply #'make-comint-in-buffer "shell" buffer prog
+              nil
+              (if (and xargs-name (boundp xargs-name))
+                  (symbol-value xargs-name)
+                '("-i")))
+       (shell-mode)
+       (when (file-exists-p startfile)
+         ;; Wait until the prompt has appeared.
+         (while (= start-point (point))
+           (sleep-for 0.1))
+         (shell-eval-command
+          (with-temp-buffer
+            (insert-file-contents startfile)
+            (buffer-string))))
                (setq ready t))
            (let ((started (get-buffer-process buffer)))
              (when (and (not ready) started (not (eq started old))
