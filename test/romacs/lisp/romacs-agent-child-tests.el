@@ -140,10 +140,10 @@
 
 (defmacro romacs-agent-child-tests--stopping (system attributes &rest body)
   "BODY on SYSTEM with a running `child' session `session', its connection
-`process', and its `host.json' naming a supervisor 4242 that is not this
-editor's child (the last run's, say) and harness 4343; `process-attributes'
-is the function ATTRIBUTES, and `signal-process' answers 0 and keeps each
-call, first last, in `signals'."
+`process', a subprocess as `process-type' answers it, and its `host.json'
+naming a supervisor 4242 that is not this editor's child (the last run's,
+say) and harness 4343; `process-attributes' is the function ATTRIBUTES, and
+`signal-process' answers 0 and keeps each call, first last, in `signals'."
   (declare (indent 2))
   `(let* ((system-type ,system)
           (romacs-agent-host-supervision 'child)
@@ -154,8 +154,11 @@ call, first last, in `signals'."
          (progn
            (with-temp-file (expand-file-name "host.json" (romacs-agent-dir session))
              (insert "{\"pid\": 4242, \"harness\": 4343}"))
-           (cl-letf (((symbol-function 'process-attributes) ,attributes)
-                     ((symbol-function 'signal-process) (lambda (target signal) (push (list target signal) signals) 0)))
+           (cl-letf* ((romacs-agent-child-tests--type (symbol-function 'process-type))
+                      ((symbol-function 'process-type)
+                       (lambda (p) (if (eq p process) 'real (funcall romacs-agent-child-tests--type p))))
+                      ((symbol-function 'process-attributes) ,attributes)
+                      ((symbol-function 'signal-process) (lambda (target signal) (push (list target signal) signals) 0)))
              ,@body))
        (delete-process process)
        (delete-directory (romacs-agent-dir session) t))))
@@ -171,6 +174,18 @@ call, first last, in `signals'."
   (romacs-agent-child-tests--stopping 'windows-nt #'romacs-agent-child-tests--unlisted
     (romacs-agent--stop-harness session)
     (should (equal signals (list (list process 'TERM))))))
+
+(ert-deftest romacs-agent-child-stop-signals-no-connection-that-is-no-subprocess-on-windows ()
+  ;; A connection that is a pipe or a network one, as a test's, has no pid,
+  ;; and no system can signal it: it is not, and Stop goes on as before the
+  ;; Windows clause.  No `host.json' here, as in such a test: upstream's
+  ;; clause after it would ask `process-attributes' of its pid, which
+  ;; Windows refuses.
+  (romacs-agent-child-tests--stopping 'windows-nt #'romacs-agent-child-tests--unlisted
+    (delete-file (expand-file-name "host.json" (romacs-agent-dir session)))
+    (cl-letf (((symbol-function 'process-type) (lambda (_p) 'pipe)))
+      (romacs-agent--stop-harness session))
+    (should-not signals)))
 
 (ert-deftest romacs-agent-child-stop-needs-no-host-json-on-windows ()
   ;; A run just launched has not written `host.json' yet.
