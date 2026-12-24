@@ -317,7 +317,10 @@ def source_holds(source):
                         return f'{path} is in its vendor/ and is no file of a package'
                     data = packed.extractfile(member).read()
                     if len(parts) == 3 and parts[2] == '.cargo-checksum.json':
-                        vendored[parts[1]] = json.loads(data)
+                        record = json.loads(data)
+                        if not isinstance(record, dict) or not isinstance(record.get('files', {}), dict):
+                            return f'{path} is no checksum file of a package'
+                        vendored[parts[1]] = record
                     else:
                         files.setdefault(parts[1], {})['/'.join(parts[2:])] = hashlib.sha256(data).hexdigest()
                     continue

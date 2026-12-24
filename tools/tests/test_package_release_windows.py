@@ -173,6 +173,8 @@ class Package(unittest.TestCase):
                         ('vendored file unlisted', whole | {f'{top}/vendor/x-1.0.0/build.rs': b''}, 'vendor/x-1.0.0: build.rs is in it and not listed'),
                         ('vendored stranger', whole | {f'{top}/vendor/y-2.0.0/.cargo-checksum.json': b'{"files":{},"package":null}'}, 'y-2.0.0 first'),
                         ('loose in vendor', whole | {f'{top}/vendor/notes.txt': b''}, 'vendor/notes.txt is in its vendor/'),
+                        ('checksum file malformed', whole | {f'{top}/vendor/x-1.0.0/.cargo-checksum.json': b'[]'}, 'is no checksum file of a package'),
+                        ('checksum file unparsable', whole | {f'{top}/vendor/x-1.0.0/.cargo-checksum.json': b'{'}, 'it cannot be read'),
                         ('elsewhere', {k.replace(top, 'romacs-000000000000'): v for k, v in whole.items()}, 'outside its folder')):
                     with self.subTest(name=name):
                         self.assertIn(said, tool.source_holds(archive(f'{name.replace(" ", "-")}.tar.gz', entries)) or '')
