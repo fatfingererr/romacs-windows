@@ -19,11 +19,12 @@ static CONSOLE_WAKE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(Non
 static CONSOLE_ROUTINE: OnceLock<()> = OnceLock::new();
 
 /// Windows's `catch_termination_signals`: the console Romacs is started in
-/// is the user's window, so Ctrl-C and Ctrl-Break typed there end nothing,
-/// and its close ends the session as a hangup does on Unix. The routine,
-/// on a thread Windows starts, runs no Lisp: it notes the close and calls
-/// WAKE (the session's first quits the running command, as a C-g does),
-/// then holds the close while the session runs `kill-emacs` (its
+/// is the user's window, so Ctrl-C and Ctrl-Break typed there do not end
+/// it (Windows still sends them to the programs it started that share the
+/// console), and its close ends the session as a hangup does on Unix. The
+/// routine, on a thread Windows starts, runs no Lisp: it notes the close
+/// and calls WAKE (the session's first quits the running command, as a C-g
+/// does), then holds the close while the session runs `kill-emacs` (its
 /// hook writes the checkpoint of unsaved text), until Windows ends the
 /// process about five seconds after the close, whatever is left undone.
 ///

@@ -67,7 +67,7 @@ pub fn helper(option: String, mut args: std::vec::IntoIter<String>) -> Option<cr
 
 /// Attach a live session's services to VM: the termination signals, which
 /// call WAKE (on Windows the close of its console, which first quits the
-/// running command; Ctrl-C and Ctrl-Break typed there end nothing), and the
+/// running command; Ctrl-C and Ctrl-Break typed there do not end it), and the
 /// browser and terminal hosts, the
 /// browser painting through SENDER. Windows has the terminal host alone:
 /// the window's own close reaches the session through the display, and the
