@@ -426,6 +426,29 @@ Record each chat shown in `shown' as (SESSION ACTION)."
 
 ;;; Live cells, selection, header, and drawer
 
+(ert-deftest romacs-agent-board-says-an-ended-session-ended ()
+  "A session that ended says so in words on its row, under its unread
+last result as after its chat is read, glyphs on or off; a live one does not."
+  (romacs-agent-board-tests--with
+    (mk "gone" "gone" 'ended 5 :seen-seq 1 :done-seq 2)
+    (mk "read" "read" 'ended 10 :seen-seq 2 :done-seq 2)
+    (mk "live" "live" 'idle 15 :seen-seq 1 :done-seq 2)
+    (mk "live-read" "live read" 'idle 20 :seen-seq 2 :done-seq 2)
+    (dolist (glyphs '(t nil))
+      (let* ((romacs-agent-glyphs glyphs)
+             (row (lambda (id) (cl-find id (rows) :key (lambda (r) (plist-get r :id)) :test #'equal)))
+             (says (lambda (id) (string-search "ended" (substring-no-properties
+                                                         (or (romacs-agent-board-doing (funcall row id)) ""))))))
+        (should (eq (plist-get (funcall row "gone") :key) 'completed))
+        (should (eq (plist-get (funcall row "read") :key) 'ended))
+        (should (funcall says "gone"))
+        (should-not (funcall says "live"))
+        (should-not (funcall says "live-read"))
+        (if glyphs
+            (should (funcall says "read"))
+          (should (string-search "Ended" (substring-no-properties (romacs-agent-board-state (funcall row "read"))))))))))
+
+
 (ert-deftest romacs-agent-board-doing-and-time ()
   (romacs-agent-board-tests--with
     (mk "solo" "solo" 'running 5 :activity "mcp__romacs__romacs_eval" :turn-start (- now 75))

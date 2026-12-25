@@ -341,13 +341,26 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
                             ((memq key '(idle ended detached)) 'romacs-agent-board-settled)
                             (t 'default)))))
 
+(defun romacs-agent-board--with-end (row word)
+  "WORD, ROW's status cue (nil: none), with `ended' after it when ROW's
+session has ended: its mark shows its last turn's result while that is
+unread (`romacs-agent-ui--state-key' puts it first), and then an idle
+session's mark, so the board says in words that it no longer runs."
+  (let ((ended (and (eq (romacs-agent-summary-state (plist-get row :summary)) 'ended)
+                    (propertize "ended" 'face 'romacs-agent-dim))))
+    (if (and word ended) (concat word (propertize " · " 'face 'romacs-agent-dim) ended) (or word ended))))
+
 (defun romacs-agent-board--status-word (row)
-  "Short semantic status cue for ROW when glyph mode hides the state word."
-  (when romacs-agent-glyphs
+  "Short semantic status cue for ROW when glyph mode hides the state word.
+Without glyphs, `ended' for a result row whose session has ended."
+  (if (not romacs-agent-glyphs)
+      (and (memq (plist-get row :key) '(completed failed)) (romacs-agent-board--with-end row nil))
     (pcase (plist-get row :key)
       ('approval (propertize "approval" 'face 'romacs-agent-approval))
       ('question (propertize "question" 'face 'romacs-agent-approval))
-      ('failed (propertize "failed" 'face 'romacs-agent-error))
+      ('failed (romacs-agent-board--with-end row (propertize "failed" 'face 'romacs-agent-error)))
+      ('completed (romacs-agent-board--with-end row nil))
+      ('ended (romacs-agent-board--with-end row nil))
       ('watching (let* ((unit (romacs-agent-summary-watch-unit (plist-get row :summary)))
                         (label (and unit (nth 2 (romacs-agent-ui--state-of 'watching unit)))))
                    (propertize (or label "watching") 'face 'romacs-agent-running)))
