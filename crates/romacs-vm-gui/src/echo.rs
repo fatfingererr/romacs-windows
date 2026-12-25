@@ -13,6 +13,9 @@ use romacs_vm::Vm;
 /// The echo area's Lisp, defined once per VM: by `install` when a session
 /// starts, else by the first form that runs it. `romacs--echo-display`
 /// shows a text, or nothing, in the minibuffer window's buffer, never
+/// an active minibuffer's (its prompt and input are the reader's: the layers
+/// alone show a message then, and the buffer gets it, through
+/// `romacs--echo-settle`, once the prompt is gone), never
 /// selecting that window and restoring the current buffer and its point,
 /// and leaves a buffer that holds that text and its faces already as it is;
 /// then it runs `romacs-echo-area-functions` with the text (a failing
@@ -45,13 +48,19 @@ const LISP: &str = r#"(progn
   (defvar romacs--echo-shown nil)
   (defvar romacs--echo-start nil)
   (defvar romacs--echo-starting nil)
+  (defvar romacs--echo-unwritten nil)
+  (defun romacs--echo-write (text)
+    (let ((old-buffer (current-buffer)) (old-point (point)) (inhibit-read-only t)
+          (target (window-buffer (minibuffer-window))))
+      (unless (minibufferp target t)
+        (unwind-protect
+            (progn (set-buffer target)
+                   (unless (equal-including-properties (or text "") (buffer-string))
+                     (erase-buffer) (and text (insert text))))
+          (set-buffer old-buffer) (goto-char old-point))
+        t)))
   (defun romacs--echo-display (text)
-    (let ((old-buffer (current-buffer)) (old-point (point)) (inhibit-read-only t))
-      (unwind-protect
-          (progn (set-buffer (window-buffer (minibuffer-window)))
-                 (unless (equal-including-properties (or text "") (buffer-string))
-                   (erase-buffer) (and text (insert text))))
-        (set-buffer old-buffer) (goto-char old-point)))
+    (setq romacs--echo-unwritten (not (romacs--echo-write text)))
     (setq romacs--echo-shown (current-message))
     (romacs--echo-tell text))
   (defun romacs--echo-tell (text)
@@ -81,6 +90,10 @@ const LISP: &str = r#"(progn
           t))))
   (defun romacs--echo-settle ()
     (let ((message (current-message)))
+      ;; What a prompt kept from the echo area's buffer, once it is gone.
+      (and romacs--echo-unwritten (eq message romacs--echo-shown)
+           (setq romacs--echo-unwritten
+                 (not (romacs--echo-write (and message (romacs--echo-printable message))))))
       (cond ((null message) (setq romacs--echo-starting nil)
              ;; None after none tells nothing, as the same message again
              ;; keeps its display.
@@ -306,6 +319,26 @@ mod tests {
         crate::startup::initialize(&mut vm).unwrap();
         crate::eval_last_sexp::install(&mut vm).unwrap();
         (vm, crate::command::Commands::default(), crate::presentation::Presentation::default())
+    }
+
+    /// A message settled while a minibuffer is active (a parked turn's return,
+    /// as M-x's key hint once did under find-file's prompt: G4 F2) leaves the
+    /// prompt and its input alone; before, it erased them, and the answer lost
+    /// as many characters as the prompt had.
+    #[test]
+    fn settling_a_message_leaves_an_active_minibuffer_alone() {
+        let (mut vm, _, _) = workspace();
+        vm.set_echo_area_host(true);
+        vm.eval_source("(message \"3 (#o3, #x3, ?\\\\C-c)\")").unwrap();
+        show_current_message(&mut vm).unwrap();
+        let got = vm.eval_source("(let* ((unread-command-events (append \"x\\r\" nil)) (executing-kbd-macro t) seen \
+                (minibuffer-setup-hook (list (lambda () (message nil) (romacs--echo-settle) \
+                                               (setq seen (buffer-substring-no-properties (point-min) (point-max))))))) \
+            (list (read-from-minibuffer \"Find file: \" \"~/\") seen))").unwrap();
+        assert_eq!(got.display().unwrap(), "(\"~/x\" \"Find file: ~/\")");
+        // Once the prompt is gone, the message held back (none) reaches the echo area's buffer: not the older one.
+        let after = vm.eval_source("(progn (romacs--echo-settle) (with-current-buffer (window-buffer (minibuffer-window)) (buffer-string)))").unwrap();
+        assert_eq!(after.display().unwrap(), "\"\"");
     }
 
     /// The workspace takes subr.el's `undefined` over keyboard.el's
