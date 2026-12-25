@@ -67,7 +67,8 @@ impl fmt::Display for Refused {
 }
 
 /// A path under a device there is none of: opening it, or making it, finds no
-/// such file, as Linux finds none of another machine's name.
+/// such file, as Linux finds none of another machine's name (unless a program
+/// of the user's defines a DOS device of that name, which Romacs never does).
 // HOST(pure): makes a path in memory
 #[cfg(windows)]
 pub(crate) fn nowhere() -> std::path::PathBuf {

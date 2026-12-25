@@ -814,3 +814,35 @@ fn windows_file_times_split_as_unix_has_them() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// On Windows a name no Windows file can have, as `*scratch*`'s (the default
+/// `write-file` offers that buffer), names no file (W32-NAMES-NO-FILE): each
+/// question about it answers as for a missing file, as GNU's on Windows does
+/// (w32.c takes the name for a missing file), `file-writable-p` from its
+/// directory's write rights, as of any missing file. These answers are not
+/// the Linux oracle's, where `*` is a name. The second G4 found every one
+/// signalling `file-error`, so `C-x C-w` in `*scratch*` failed before it asked
+/// for a name. Writing it fails as a missing file and makes nothing; a
+/// symbolic link to it is refused, not made; and a name in the device
+/// namespace is still refused.
+#[cfg(windows)]
+#[test]
+fn a_name_no_windows_file_can_have_names_no_file() {
+    let d = dir("unnameable");
+    let n = lisp(std::path::Path::new(&format!("{}/*scratch*", d.to_str().unwrap().replace('\\', "/"))));
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let asked = eval(&mut vm, &format!(r#"(let ((n {n})) (list (file-exists-p n) (file-readable-p n) (file-executable-p n)
+        (file-writable-p n) (file-directory-p n) (file-regular-p n) (file-symlink-p n) (file-attributes n) (file-modes n)
+        (file-newer-than-file-p n n) (file-accessible-directory-p n) (file-name-case-insensitive-p n)))"#));
+    assert_eq!(asked, "(nil nil nil t nil nil nil nil nil nil nil t)");
+    let written = eval(&mut vm, &format!(r#"(condition-case err (progn (write-region "x" nil {n}) 'written) (file-error (car err)))"#));
+    assert_eq!(written, "file-missing");
+    let link = lisp(std::path::Path::new(&format!("{}/link", d.to_str().unwrap().replace('\\', "/"))));
+    let linked = eval(&mut vm, &format!(r#"(condition-case err (progn (make-symbolic-link {n} {link}) 'linked) (file-error (nth 2 err)))"#));
+    assert!(linked.contains("cannot hold"), "{linked}");
+    let device = eval(&mut vm, r#"(condition-case err (file-exists-p "//./CON") (file-error (nth 2 err)))"#);
+    assert!(device.contains("device"), "{device}");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&d);
+}

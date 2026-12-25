@@ -110,25 +110,62 @@ impl Leaf<'_> {
     }
 
     /// A host path owns the bytes returned by `ENCODE_FILE`. On Windows a
-    /// name no Windows file can have (`file_names::to_windows`) signals
-    /// `file-error` with why, and never stands for another file. But a name
-    /// with no drive that a file name handler answers for, as `/ssh:box:/f`,
-    /// is a path to nothing: GNU's primitives make the path, which cannot
-    /// fail there, before they ask for the handler.
+    /// name no Windows file can have (`file_names::to_windows`) names no file
+    /// (W32-NAMES-NO-FILE): its path is one nothing is at
+    /// (`file_names::nowhere`), which Romacs never makes (a program of the
+    /// user's could define a device of that name). A question about it
+    /// answers as for a missing file, as GNU's there does (the system finds
+    /// no such file), and opening, making or changing it fails. So
+    /// `*scratch*`, which no Windows file can be called, is no file, and
+    /// saving that buffer asks for a name (`abbreviate-file-name` of the
+    /// default asks `file-name-case-insensitive-p`); and a name with no drive
+    /// that a file name handler answers for, as `/ssh:box:/f`, is a path to
+    /// nothing too: GNU's primitives make the path, which cannot fail there,
+    /// before they ask for the handler. A name in the device namespace
+    /// (`//./CON`, a named pipe) names a device, no missing file, and is
+    /// refused with why, as before.
     pub(in crate::prim) fn file_name_path(&mut self, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
         let path = crate::host::file_path(self.file_name_bytes(value)?);
         #[cfg(windows)]
-        if path.is_err() && crate::host::file_names::kind(&self.file_name_bytes(value)?) == crate::host::file_names::Kind::RootRelative
-            && crate::prim::prims::fileio::find_file_name_handler(self, value, Value::NIL)? != Value::NIL
+        if path.is_err()
+            && !matches!(crate::host::file_names::to_windows(&self.file_name_bytes(value)?), Err(crate::host::file_names::Refused::Device))
         {
             return Ok(crate::host::file_names::nowhere());
         }
-        path.map_err(|why| {
-            let what = self.string("Invalid file name");
-            let why = self.string(&why.to_string());
-            let data = self.list(&[what, why, value]);
-            Fault::Signal(self.intern("file-error"), data)
-        })
+        path.map_err(|why| self.invalid_file_name(value, &why))
+    }
+
+    /// `file-error`, "Invalid file name", saying WHY of VALUE.
+    fn invalid_file_name(&mut self, value: Value, why: &dyn std::fmt::Display) -> Fault {
+        let what = self.string("Invalid file name");
+        let why = self.string(&why.to_string());
+        let data = self.list(&[what, why, value]);
+        Fault::Signal(self.intern("file-error"), data)
+    }
+
+    /// On Windows, `file-error` saying why VALUE is a name no Windows file can
+    /// have, where the name must be kept as written rather than taken for no
+    /// file: a symbolic link's target, which would store the path to nothing.
+    #[cfg(windows)]
+    pub(in crate::prim) fn refuse_unnameable(&mut self, value: Value) -> std::result::Result<(), Fault> {
+        match crate::host::file_path(self.file_name_bytes(value)?) {
+            Ok(_) => Ok(()),
+            Err(why) => Err(self.invalid_file_name(value, &why)),
+        }
+    }
+
+    /// On Windows, for VALUE a name no Windows file can have, the path of its
+    /// directory when that is a name Windows can be given: whether such a
+    /// file could be made is whether that directory can be written, as GNU's
+    /// `file-writable-p` answers there of a missing file. None for any other.
+    #[cfg(windows)]
+    pub(in crate::prim) fn unnameable_directory(&self, value: Value) -> std::result::Result<Option<std::path::PathBuf>, Fault> {
+        let bytes = self.file_name_bytes(value)?;
+        if crate::host::file_path(bytes.clone()).is_ok() {
+            return Ok(None);
+        }
+        let Some(cut) = bytes.iter().rposition(|&byte| crate::host::file_names::is_separator(byte)) else { return Ok(None) };
+        Ok(crate::host::file_path(bytes[..=cut].to_vec()).ok())
     }
 
     /// `DECODE_FILE` keeps ASCII unibyte and preserves invalid bytes as raw characters.

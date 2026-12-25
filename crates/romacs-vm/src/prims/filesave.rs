@@ -93,6 +93,11 @@ fn file_writable_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Ne
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "file-writable-p", vec![expanded])? { return call; }
     utf8_file_names(cx, "filesave")?;
+    // W32-NAMES-NO-FILE: such a name is a missing file, writable when its directory is.
+    #[cfg(windows)]
+    if let Some(directory) = cx.unnameable_directory(expanded)? {
+        return Ok(Step::Done(Value::from_bool(Leaf::filesave_access(directory.as_os_str(), host::W_OK | host::X_OK).is_ok())));
+    }
     let writable = match Leaf::filesave_access(path.as_os_str(), host::W_OK) {
         Ok(()) => true,
         Err(e) if host::c_number(&e) == Some(libc::ENOENT) => {
@@ -442,6 +447,9 @@ fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if cx.string_bytes(target)?.contains(&0) {
         return Err(Fault::Wrong("filenamep", target));
     }
+    // W32-NAMES-NO-FILE: a target is stored as written, so such a name is refused, not made the path to nothing.
+    #[cfg(windows)]
+    cx.refuse_unnameable(target)?;
     let literal = cx.file_name_path(target)?;
     create_name(cx, || host::symlink(&literal, &link), &link, linkname, ok_if_already_exists, "make-symbolic-link")?
         .map_err(|e| errno(cx, "Making symbolic link", &[target, linkname], &e))?;

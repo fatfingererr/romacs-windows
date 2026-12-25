@@ -1,6 +1,6 @@
 //! A name Windows can be given no path for, as `/ssh:box:/f`, reaches its
 //! file name handler from every primitive that makes a path first; a name no
-//! handler answers for is refused as before, and is no other file.
+//! handler answers for names no file (W32-NAMES-NO-FILE), and no other file.
 #![cfg(windows)]
 use romacs_vm::Vm;
 
