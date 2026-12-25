@@ -49,6 +49,8 @@
 #![cfg_attr(unix, forbid(unsafe_code))]
 #![cfg_attr(windows, deny(unsafe_code))] // `host_windows.rs` declares its calls one by one
 
+// SMELL(long-file): upstream's supervisor, kept whole for synchronization; this fork adds only its check of a Stop
+// given while a host starts (`stopped_since_launch`, D69, on every system) beside `run`, the one place it can go.
 #[forbid(unsafe_code)]
 mod host_ring;
 #[cfg(windows)]
@@ -674,6 +676,24 @@ fn write_host_meta(config: &Config, harness_pid: u32, (seq, request): (u64, u64)
     store.publish_status()
 }
 
+/// Whether the session was stopped since this host's launch.  The editor
+/// launching a host takes the session's `stopped` mark away before it
+/// starts it (`romacs-agent--before-launch`), so a mark found now, once the
+/// lock is held, was written after that launch: by its user's Stop or its
+/// reaper, while this host waited for the lock behind another of the
+/// session's or came up late.  Its harness is then not started: it would
+/// run after the Stop with nothing left to stop it, the editor that asked
+/// gone or no longer asking.  A mark it cannot read is no mark, as before.
+fn stopped_since_launch(dir: &Path) -> bool { dir.join("stopped").exists() }
+
+/// This host's endpoint let go, as at the end of a run.
+fn leave_endpoint(config: &Config) {
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&config.socket);
+    #[cfg(windows)]
+    platform::close_endpoint(config.socket.as_deref());
+}
+
 fn run(config: &Config) -> Result<i32, String> {
     // A notes-only host writes to a session that is there: one whose
     // directory was removed is gone, and is not made again for a note.
@@ -690,6 +710,8 @@ fn run(config: &Config) -> Result<i32, String> {
     // from the editor's last seq: the session's seqs go on, never start again.
     let (seq, request) = store.tip(config.seq_floor);
     if config.notes_only { return run_notes(config, listener, store, seq); }
+    // A Stop given since its launch: no harness starts (`stopped_since_launch`).
+    if stopped_since_launch(&config.dir) { drop(listener); leave_endpoint(config); return Ok(0); }
     let stderr = OpenOptions::new().create(true).append(true).open(config.dir.join("harness.stderr")).map_err(|e| e.to_string())?;
     let mut child = Command::new(&config.argv[0]).args(&config.argv[1..])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr)

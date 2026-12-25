@@ -151,7 +151,10 @@ must be present on every install, or needs to read Lisp state directly.
   (`crates/romacs-vm-gui/src/browser_service.rs`).
 - **Agent host** (`crates/romacs-mcp/src/host.rs`): supervises one agent
   harness, speaks NDJSON over a socket, journals every line and outlives
-  every Romacs server that attaches to it.
+  every Romacs server that attaches to it. One that finds its session's
+  `stopped` mark once it holds the session's lock starts no harness: the
+  editor takes the mark away before it launches a host, so a Stop given
+  while the host starts holds, with or without the editor.
 - **Keeper** (`crates/romacs-keeper`): the long-lived parent that holds a
   session's descriptors and children across restarts.
 - **Jabber (`romacs-jabber`, external Elixir/BEAM repo):** the first
