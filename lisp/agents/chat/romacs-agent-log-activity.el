@@ -225,6 +225,14 @@ in ROWS within WIDTH."
         (set-marker (cdr entry) nil)))
     (setq romacs-agent-log-activity--threads next)))
 
+(defun romacs-agent-log-activity-changes-p (text)
+  "Whether showing TEXT changes the live view: it is shown and TEXT is
+not what it shows (empty: it goes), or none is and TEXT is not empty.
+`romacs-agent-log-activity-set' writes only then."
+  (pcase romacs-agent-log-activity--view
+    (`(,ewoc . ,_) (not (equal-including-properties text (ewoc-data (ewoc-nth ewoc 0)))))
+    (_ (not (string-empty-p text)))))
+
 (defun romacs-agent-log-activity-set (text &optional at)
   "Show sealed TEXT in the live view.  Create it at AT, or clear it if empty."
   (save-restriction

@@ -52,6 +52,15 @@ line above them brings earlier ones."
   :type 'natnum :group 'romacs-agent)
 
 (defvar-local romacs-agent-log--seq 0 "The seq of the last record drawn.")
+
+(defun romacs-agent-log--to-draw-p (seq)
+  "Whether a live record at SEQ (nil: unnumbered) is still to be drawn in
+the current chat, newer than the last it drew: asked again once the
+chat is claimed (`romacs-agent-log--claim'), as another turn's fill may
+have drawn it while this one waited."
+  (cl-flet ((newer () (or (null seq) (> seq romacs-agent-log--seq))))
+    (and (newer) (progn (romacs-agent-log--claim) (newer)))))
+
 (defvar-local romacs-agent-log--from nil
   "Where the drawn records begin (a place, as `romacs-agent--journal-tail'
 gives it), or nil when they begin at the session's start; `transcript'

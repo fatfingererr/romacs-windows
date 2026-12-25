@@ -526,6 +526,19 @@ slice 8b, when the composer gets its own buffer."
 (advice-add 'undo :around #'romacs-agent-log--apply-undo-shifts)
 (advice-add 'undo-redo :around #'romacs-agent-log--apply-undo-shifts)
 
+(defun romacs-agent-log--claim ()
+  "Claim the current chat for the running turn before reading where its
+parts are, by moving point in the whole chat and putting it back
+\(`save-excursion'): a turn's first write of a buffer waits while a turn
+parked at a wait holds it, which may write it meanwhile
+\(crates/romacs-vm/src/turn_claims.rs).  Where a write cannot wait (a
+callback borrowing another turn's, a batch editor) the move goes
+through.  Point comes back as a marker there would, so before text put
+at it meanwhile.  An empty chat is not claimed."
+  (save-restriction
+    (widen)
+    (save-excursion (goto-char (if (= (point) (point-min)) (point-max) (point-min))))))
+
 (defmacro romacs-agent-log--writing (&rest body)
   "Run BODY silently with read-only lifted, recording composer motion.
 The undo command applies the recorded position changes to draft undo."

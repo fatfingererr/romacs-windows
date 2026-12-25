@@ -314,6 +314,8 @@ why it failed; what it cost RET on it shows, never the rule."
 transcript's again, as any other row's."
   (save-restriction
     (widen)
+    ;; Where the row is, read once the chat is claimed (`romacs-agent-log--claim').
+    (romacs-agent-log--claim)
     (let ((at (point-min)))
       (while (setq at (text-property-not-all at (point-max) 'romacs-agent-log-proceed nil))
         (let ((end (next-single-property-change at 'romacs-agent-log-proceed nil (point-max))))
@@ -558,17 +560,25 @@ face, which each window showing it extends to that window's edge."
     (when romacs-agent-log--floating
       (romacs-agent-composer-refresh-header (current-buffer)))))
 
+(defun romacs-agent-log--activity-text ()
+  "The live view's text for the chat's session now: its unsettled threads
+and active subagents, sealed."
+  (let ((text (romacs-agent-log-activity-lines (romacs-agent-children-rows romacs-agent-log--session)
+                                               romacs-agent-log-row-width)))
+    (romacs-agent-log--separator-field (if (string-empty-p text) text (concat text "\n")))))
+
 (defun romacs-agent-log--activity-refresh ()
-  "Show the session's unsettled threads and active subagents above the divider."
-  (when romacs-agent-log--input
+  "Show the session's unsettled threads and active subagents above the
+divider, when that changes the view: the chat claimed first
+\(`romacs-agent-log--claim') and what it shows, and where, read after."
+  (when (and romacs-agent-log--input (romacs-agent-log-activity-changes-p (romacs-agent-log--activity-text)))
     (save-restriction
       (widen)
-      (let ((text (romacs-agent-log-activity-lines (romacs-agent-children-rows romacs-agent-log--session)
-                                                   romacs-agent-log-row-width))
+      (romacs-agent-log--claim)
+      (let ((text (romacs-agent-log--activity-text))
             (end (marker-position romacs-agent-log--end)))
         (romacs-agent-log--writing
-          (romacs-agent-log-activity-set
-           (romacs-agent-log--separator-field (if (string-empty-p text) text (concat text "\n"))) end)
+          (romacs-agent-log-activity-set text end)
           (set-marker romacs-agent-log--end end))))))
 
 (defun romacs-agent-log--separator (&optional force)
@@ -580,6 +590,11 @@ more (`romacs-agent-log--offer-moved')."
         (rows (and romacs-agent-log-separator-rows-function (funcall romacs-agent-log-separator-rows-function))))
     (when (or force (not (equal doing romacs-agent-log--state))
               (not (equal-including-properties rows romacs-agent-log--rows)))
+      ;; Its write may wait for a turn that holds the chat and writes it
+      ;; meanwhile: what it shows, and where, is read once it is claimed.
+      (romacs-agent-log--claim)
+      (setq doing (romacs-agent-log--doing romacs-agent-log--session)
+            rows (and romacs-agent-log-separator-rows-function (funcall romacs-agent-log-separator-rows-function)))
       (setq romacs-agent-log--state doing romacs-agent-log--rows rows)
       (let ((on (romacs-agent-log-queue--item-at)))
         (romacs-agent-log--writing

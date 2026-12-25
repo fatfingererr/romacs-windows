@@ -59,7 +59,7 @@ not filled yet while SESSION replays (`romacs-agent--replaying-p')."
 already is not.  Each source's live events come here, and the header
 says what the chat's session says after each."
   (let ((seq (plist-get event :seq)))
-    (when (or (null seq) (> seq romacs-agent-log--seq))
+    (when (romacs-agent-log--to-draw-p seq)
       (unless (and (eq session romacs-agent-log--session)
                    (equal (romacs-agent-title session) romacs-agent-log--title))
         (setq romacs-agent-log--title (romacs-agent-title session))
