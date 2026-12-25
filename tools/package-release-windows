@@ -53,14 +53,57 @@ PROGRAMS = ('romacs-vm-gui.exe', 'romacs-agent-host.exe', 'romacs-mcp.exe')
 # first, then the reading's report.
 DISPATCH = 'dispatch-verified.txt'
 SHARED = ('lisp', 'etc', 'assets/fonts')
-# Explorer starts it in its own folder, where no file of the user's belongs: it
-# goes to theirs.  A later mode argument overrides --loadup.  With no argument
-# its window waits on an error, which would go with it; a crash's code is
-# negative, which `if errorlevel 1' does not see.
+# Started as a user starts it, by a double click, "Open with" or a file dropped
+# on it, the editor runs in a subroutine whose input is NUL: a Ctrl-C typed in
+# the console reaches cmd.exe too, which asks "Terminate batch job (Y/N)?" once
+# the editor ends, and reads the answer there (G4 F7).  Its output and its lines
+# for tools (romacs-stall, romacs-exit, which harnesses read on Linux) go to a
+# log, not over the console (F9): console.log, or the first of console-2.log ...
+# console-9.log no other session holds (cmd.exe keeps a log it writes to from
+# other writers), named in ROMACS_LOG; with all held, the console.  A log is
+# taken by the very redirection that runs the editor (a subroutine, which sets
+# ROMACS_RAN once the editor ends, so it runs only where the log was taken, and
+# no argument of the user's sits inside a parenthesized block, where an unquoted
+# `)' would end it), so two sessions started at once cannot both take one.  On an
+# error the log is shown and the window waits, reading the console; after a
+# Ctrl-C typed there, the question ends the script first (end of input).
+# Explorer starts it in its own folder, where no file of the user's belongs:
+# with no file it goes to theirs.  With an option first (--batch, -Q) it runs as
+# it is, its input and its output its own.  A later mode argument overrides
+# --loadup.  A crash's code is negative, which `if errorlevel 1' does not see.
 LAUNCHER = ('@setlocal\r\n'
-            '@if "%~1"=="" if /i "%CD%\\"=="%~dp0" cd /d "%USERPROFILE%"\r\n'
+            '@set "ROMACS_FIRST=%~1"\r\n'
+            '@if "%ROMACS_FIRST:~0,1%"=="-" (set ROMACS_FIRST=& goto run)\r\n'
+            '@set ROMACS_FIRST=\r\n'
+            '@set "ROMACS_ARGS=%*"\r\n'
+            '@call :session <nul\r\n'
+            '@exit /b %errorlevel%\r\n'
+            ':session\r\n'
+            '@if not defined ROMACS_ARGS if /i "%CD%\\"=="%~dp0" cd /d "%USERPROFILE%"\r\n'
+            '@if not exist "%LOCALAPPDATA%\\romacs\\" mkdir "%LOCALAPPDATA%\\romacs" 2>nul\r\n'
+            '@set ROMACS_RAN=\r\n'
+            '@for %%n in ("" -2 -3 -4 -5 -6 -7 -8 -9) do @if not defined ROMACS_RAN call :logged "%%~n" 2>nul\r\n'
+            '@if not defined ROMACS_RAN goto plain\r\n'
+            '@set ROMACS_RAN=\r\n'
+            '@if not "%ROMACS_CODE%"=="0" (type "%ROMACS_LOG%" & pause <con)\r\n'
+            '@exit /b %ROMACS_CODE%\r\n'
+            ':logged\r\n'
+            '@set "ROMACS_LOG=%LOCALAPPDATA%\\romacs\\console%~1.log"\r\n'
+            '@call :editor >"%ROMACS_LOG%" 2>&1\r\n'
+            '@exit /b\r\n'
+            ':editor\r\n'
+            '@(set ROMACS_ARGS=) & "%~dp0bin\\romacs-vm-gui.exe" --loadup %ROMACS_ARGS%\r\n'
+            '@set ROMACS_CODE=%errorlevel%\r\n'
+            '@set ROMACS_RAN=1\r\n'
+            '@exit /b\r\n'
+            ':plain\r\n'
+            '@set ROMACS_LOG=\r\n'
+            '@(set ROMACS_ARGS=) & "%~dp0bin\\romacs-vm-gui.exe" --loadup %ROMACS_ARGS%\r\n'
+            '@set ROMACS_CODE=%errorlevel%\r\n'
+            '@if not "%ROMACS_CODE%"=="0" pause <con\r\n'
+            '@exit /b %ROMACS_CODE%\r\n'
+            ':run\r\n'
             '@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*\r\n'
-            '@if not "%errorlevel%"=="0" if "%~1"=="" pause\r\n'
             '@exit /b %errorlevel%\r\n')
 # The hybrid C runtime's Windows half: the Universal CRT, through its API sets.
 UCRT = re.compile(r'api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll')

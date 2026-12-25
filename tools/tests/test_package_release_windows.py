@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -236,18 +237,86 @@ class Package(unittest.TestCase):
                 (stage / name).write_bytes(data)
             self.assertEqual([path.name for path in tool.named_home(stage, r'C:\Users\Me')], ['back', 'double', 'slash'])
 
+    @staticmethod
+    def launcher(folder, code, sleep=0):
+        """romacs.cmd in FOLDER, its editor a stand-in that says where it runs and what it was given, echoes its
+        input, writes a diagnostic line to stderr, waits SLEEP seconds and ends with CODE."""
+        wait = f'@ping -n {sleep + 1} 127.0.0.1 >nul\r\n' if sleep else ''
+        (Path(folder) / 'editor.cmd').write_text(
+            f'@echo %CD%\r\n@echo args:%*\r\n@findstr "^"\r\n@echo diagnostic 1>&2\r\n{wait}@exit /b {code}\r\n', newline='')
+        script = tool.LAUNCHER.replace('"%~dp0bin\\romacs-vm-gui.exe"', 'call "%~dp0editor.cmd"').replace('pause <con', 'echo waits')
+        (Path(folder) / 'romacs.cmd').write_text(script, newline='')
+        env = {key: value for key, value in os.environ.items() if not key.startswith('ROMACS_')}
+        env['LOCALAPPDATA'] = folder
+        return env
+
     @unittest.skipUnless(os.name == 'nt', "cmd.exe's own rules")
     def test_the_launcher_starts_at_home_waits_on_a_crash_and_passes_the_code_on(self):
         with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, 'romacs', 'console.log')
             def opened(code, where, *arguments):
-                script = tool.LAUNCHER.replace('@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*', f'@cd & cmd /c exit {code}').replace('pause', 'echo waits')
-                (Path(folder) / 'romacs.cmd').write_text(script, newline='')
-                ran = subprocess.run(['cmd', '/c', str(Path(folder) / 'romacs.cmd'), *arguments], cwd=where, capture_output=True, text=True, check=False)
-                return Path(ran.stdout.split('\n')[0].strip()), 'waits' in ran.stdout, ran.returncode & 0xffffffff
-            self.assertEqual(opened(0, folder), (Path.home(), False, 0))
-            self.assertEqual(opened(-1073741571, folder), (Path.home(), True, 0xc00000fd))
-            self.assertEqual(opened(3, REPO, 'x.txt'), (REPO, False, 3))
-            self.assertEqual(opened(0, folder, 'x.txt'), (Path(folder), False, 0))
+                env = self.launcher(folder, code)
+                log.unlink(missing_ok=True)
+                ran = subprocess.run(['cmd', '/c', str(Path(folder) / 'romacs.cmd'), *arguments], cwd=where, input='typed\n',
+                                     capture_output=True, text=True, check=False, env=env)
+                # A session writes its output to the log; a run with an option first, to its own output.
+                said = log.read_text() if log.exists() else ran.stdout
+                lines = said.split('\n')
+                return (Path(lines[0].strip()), lines[1].strip().removeprefix('args:'), 'waits' in ran.stdout,
+                        ran.returncode & 0xffffffff, 'typed' in said, log.exists() and 'diagnostic' in said)
+            # A double click: at home, its input from NUL (so cmd.exe's own question after a Ctrl-C reads no key),
+            # its output and diagnostics in the log, which a crash shows before the wait.
+            self.assertEqual(opened(0, folder), (Path.home(), '--loadup', False, 0, False, True))
+            self.assertEqual(opened(-1073741571, folder), (Path.home(), '--loadup', True, 0xc00000fd, False, True))
+            # A file, as "Open with" gives one: where it was started, the same way.
+            self.assertEqual(opened(3, REPO, 'a b.txt', 'x.txt'), (REPO, '--loadup "a b.txt" x.txt', True, 3, False, True))
+            self.assertEqual(opened(0, folder, 'x.txt'), (Path(folder), '--loadup x.txt', False, 0, False, True))
+            # A name Explorer leaves unquoted, a parenthesis in it.
+            self.assertEqual(opened(0, folder, 'todo(old).txt'), (Path(folder), '--loadup todo(old).txt', False, 0, False, True))
+            # An option first: as it is, its input and its output its own.
+            self.assertEqual(opened(3, REPO, '--batch', 'x'), (REPO, '--loadup --batch x', False, 3, True, False))
+
+    @unittest.skipUnless(os.name == 'nt', "cmd.exe's own rules")
+    def test_a_second_session_starts_while_the_first_holds_its_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = self.launcher(folder, 0, sleep=4)
+            logs = Path(folder, 'romacs')
+            first = subprocess.Popen(['cmd', '/c', str(Path(folder) / 'romacs.cmd')], cwd=folder, env=env,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            end = time.monotonic() + 30
+            while not ((logs / 'console.log').exists() and 'args:' in (logs / 'console.log').read_text()) and time.monotonic() < end:
+                time.sleep(0.05)
+            second = subprocess.run(['cmd', '/c', str(Path(folder) / 'romacs.cmd'), 'x.txt'], cwd=folder, env=env,
+                                    capture_output=True, text=True, check=False)
+            first.communicate(timeout=60)
+            self.assertEqual((first.returncode, second.returncode), (0, 0))
+            self.assertIn('args:--loadup x.txt', (logs / 'console-2.log').read_text())
+            self.assertIn('args:--loadup\n', (logs / 'console.log').read_text().replace('\r', ''))
+
+    @unittest.skipUnless(os.name == 'nt', "cmd.exe's own rules")
+    def test_sessions_started_at_once_each_take_a_log_of_their_own(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = self.launcher(folder, 0, sleep=3)
+            started = [subprocess.Popen(['cmd', '/c', str(Path(folder) / 'romacs.cmd'), f'f{n}.txt'], cwd=folder, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                       for n in range(3)]
+            for process in started:
+                process.communicate(timeout=60)
+            logs = Path(folder, 'romacs')
+            said = sorted(line for name in ('console.log', 'console-2.log', 'console-3.log')
+                          for line in (logs / name).read_text().split('\n') if line.startswith('args:'))
+            self.assertEqual([process.returncode for process in started], [0, 0, 0])
+            self.assertEqual(said, [f'args:--loadup f{n}.txt' for n in range(3)])
+
+    @unittest.skipUnless(os.name == 'nt', "cmd.exe's own rules")
+    def test_with_no_log_to_take_the_editor_writes_to_the_console(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = self.launcher(folder, 0)
+            Path(folder, 'romacs').write_text('a file where the folder of logs would be')
+            ran = subprocess.run(['cmd', '/c', str(Path(folder) / 'romacs.cmd'), 'x.txt'], cwd=folder, env=env,
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(ran.returncode, 0)
+            self.assertIn('args:--loadup x.txt', ran.stdout)
 
     def test_the_import_tables_are_read_as_windows_reads_them(self):
         for wide in (True, False):
