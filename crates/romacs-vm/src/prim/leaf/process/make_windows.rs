@@ -203,9 +203,10 @@ impl Leaf<'_> {
         })
     }
     /// process_send_signal: SIGNO to PROC's child, if it runs, through what
-    /// Windows has for it (`subprocess::signal`); a signal with no
-    /// counterpart, or an interrupt no console carries, is an error, never
-    /// done another way.
+    /// Windows has for it (`subprocess::signal`): SIGINT is Ctrl-C on the
+    /// child's own console. A signal with no counterpart, or an interrupt of
+    /// a child with no console (a window program), is an error, never done
+    /// another way.
     pub(crate) fn process_send_signal(&mut self, proc: Value, signo: i32, _: Value) -> Out {
         self.signal_target(proc)?;
         // Its pid is another machine's.

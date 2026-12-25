@@ -8,8 +8,8 @@
 //!
 //! A child's wait status here is its exit code (`children::ended`): its
 //! own, or one that records the signal Romacs ended it for. Four signals
-//! have a Windows counterpart: INT (Ctrl-Break to its group), and HUP, KILL
-//! and TERM (its job ended); no other is sent.
+//! have a Windows counterpart: INT (Ctrl-C on its own console), and HUP,
+//! KILL and TERM (its job ended); no other is sent.
 use super::endpoint::{EndpointRef, Registration};
 #[expect(clippy::wildcard_imports, reason = "a part of the module above, split by system")]
 use super::*;
@@ -91,7 +91,7 @@ pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
 }
 
 /// SIGNAL to child PID (or its group, PID negated, which is the same here):
-/// INT as Ctrl-Break to its group; HUP, KILL and TERM by ending its job.
+/// INT as Ctrl-C on its own console; HUP, KILL and TERM by ending its job.
 /// Never sent to a pid that is no child of Romacs's. 0 sends nothing: it
 /// asks whether a process of that number runs, any process, as `kill` does.
 pub(crate) fn signal(pid: i32, signal: i32) -> io::Result<()> {

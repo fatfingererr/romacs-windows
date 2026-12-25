@@ -2,6 +2,13 @@ use romacs_vm::{Fixed, Form, Rooted, Vm};
 use std::io::{BufRead, Read, Write};
 
 fn main() {
+    // The helper that raises Ctrl-C on a child's console, for an
+    // `interrupt-process` of the program that started it: nothing else.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == romacs_vm::host::CONSOLE_SIGNAL_OPTION) {
+        // HOST(escape): ends the process: its parent reads the helper's code
+        std::process::exit(romacs_vm::host::signal_console());
+    }
     if let Err(e) = main_result() {
         // HOST(escape): stdout and stderr are sends another process reads
         eprintln!("romacs-vm: {e}");

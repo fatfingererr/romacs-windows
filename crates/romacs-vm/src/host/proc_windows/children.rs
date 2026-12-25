@@ -14,7 +14,6 @@ use std::io::{self, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 
 /// The exit codes Romacs ends a child with: this, with the signal (1, 9 or
@@ -46,7 +45,7 @@ fn children() -> MutexGuard<'static, BTreeMap<u32, Child>> {
 }
 
 /// Whether PROCESS has exited.
-fn has_exited(process: &OwnedHandle) -> bool {
+pub(super) fn has_exited(process: &OwnedHandle) -> bool {
     // UNSAFE(std's Child alone waits on a process handle, and this one is no Child)
     // SAFETY: an open process handle; a zero timeout only looks.
     unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
@@ -99,32 +98,27 @@ pub(crate) fn ended(pid: u32) -> Option<u32> {
     Some(if read { code } else { UNKNOWN })
 }
 
-/// Ctrl-Break to child PID's process group, which shares this process's
-/// console: what Ctrl-C is to a terminal's group, the one event a group
-/// receives.
+/// Ctrl-C on child PID's console, its own (`console`): every process on
+/// it hears it, as a terminal's foreground group hears ^C, and no other
+/// process does. A duplicate of its handle is held meanwhile, so its pid
+/// names it alone.
 ///
 /// A child that already exited, not yet reaped, has nothing to interrupt,
 /// as Unix ignores `kill`'s answer then.
 ///
 /// # Errors
-/// PID is no child of Romacs's; this session has no console to carry the
-/// event (in Romacs's words); or Windows's.
-// HOST(escape): an interrupt a child sees
+/// PID is no child of Romacs's; it has no console (a window program), or
+/// the helper failed (in Romacs's words); or Windows's.
+// HOST(block): an interrupt a child sees, raised by a helper waited for two seconds at most
 pub(crate) fn interrupt(pid: u32) -> io::Result<()> {
     crate::host::record::gate(|| format!("interrupt {pid}"))?;
-    let children = children();
-    let Some(child) = children.get(&pid) else { return Err(io::Error::from(io::ErrorKind::NotFound)) };
-    if has_exited(&child.process) { return Ok(()); }
-    if !super::spawn::console_attached() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "Interrupting a process needs a console it shares with Romacs, and this session has none"));
-    }
-    // UNSAFE(std sends no console event)
-    // SAFETY: PID is the group id of a running child this table holds, held
-    // under its lock, never 0, which would name every process on the console.
-    let sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) } != 0;
-    let error = io::Error::last_os_error();
-    drop(children);
-    if sent { Ok(()) } else { Err(error) }
+    let process = {
+        let children = children();
+        let Some(child) = children.get(&pid) else { return Err(io::Error::from(io::ErrorKind::NotFound)) };
+        if has_exited(&child.process) { return Ok(()); }
+        child.process.try_clone()?
+    };
+    super::console::interrupt(&process)
 }
 
 /// End child PID and the processes still in its job, for SIGNAL: its exit

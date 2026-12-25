@@ -214,6 +214,12 @@ fn use_collector_threads() {
 }
 
 fn main() {
+    // The helper that raises Ctrl-C on a child's console, for an
+    // `interrupt-process` of the session that started it: nothing else.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == romacs_vm::host::CONSOLE_SIGNAL_OPTION) {
+        std::process::exit(romacs_vm::host::signal_console());
+    }
     process_env::prepare();
     let isolate = std::env::args_os().nth(1).is_some_and(|arg| arg == "--isolate");
     romacs_vm::set_document_host(Box::new(documents::Host::new(isolate)));

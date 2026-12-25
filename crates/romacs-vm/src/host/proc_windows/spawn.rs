@@ -17,9 +17,12 @@
 //!   `exec-suffixes`), given as the application name: nothing is searched.
 //!   A batch file runs through this system's cmd.exe, as Windows would run
 //!   it, by std's rule for its line (`quote`).
-//! - Its own process group, so Ctrl-Break reaches it alone; the editor's
-//!   console when it has one, else a hidden one of its own, as a child that
-//!   is to outlive the editor always has (`Spawn::apart`).
+//! - **A hidden console of its own** (`CREATE_NO_WINDOW`), which it shares
+//!   with nothing but what it starts, as a Unix child's own terminal group:
+//!   Ctrl-C raised there (`console`) reaches its processes alone, and the
+//!   editor's console, its Ctrl-C, Ctrl-Break and close, none of them. A
+//!   child that is to outlive the editor is also in a process group of its
+//!   own (`Spawn::apart`), which turns Ctrl-C off in it.
 use super::{children, job, quote, registry};
 use crate::host::file_names::{creatable, to_windows, units, wtf8};
 use std::cmp::Ordering;
@@ -29,7 +32,7 @@ use romacs_core::turn::SourceKey;
 use std::sync::{Mutex, PoisonError};
 use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CSTR_LESS_THAN, CompareStringOrdinal};
-use windows_sys::Win32::System::Console::GetConsoleProcessList;
+use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
@@ -55,15 +58,21 @@ pub(crate) struct Spawn<'a> {
     /// switch and one command, that command goes as written (`command`).
     pub verbatim: bool,
     /// The child is not waited for and outlives this session
-    /// (`children::let_go`): closing this session's console, which ends what
-    /// shares it, must not end it, as `setsid` keeps a terminal's hangup from
-    /// it on Linux.
+    /// (`children::let_go`): like every child it has a console of its own,
+    /// so closing this session's console does not reach it, and it is in a
+    /// process group of its own too, as `setsid` puts it on Linux.
     pub apart: bool,
 }
 
 /// Romacs's spawns, one at a time, so none sees another's inheritable
 /// duplicates.
 static SPAWNING: Mutex<()> = Mutex::new(());
+
+/// Hold the spawns' lock: a process started meanwhile (`console`'s helper)
+/// takes no other spawn's inheritable duplicates, and none takes its own.
+pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SPAWNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Start SPEC's program in a job of its own, held in the children's table
 /// until its exit is taken: its pid, and the wait source readable once it
@@ -101,7 +110,8 @@ pub(super) fn start(spec: &Spawn<'_>, job: &OwnedHandle) -> io::Result<(OwnedHan
     let mut dir = plain(spec.dir).ok_or_else(|| refused("the working directory has no name a program takes"))?;
     dir.push(0);
     let block = environment(spec.env)?;
-    let _serial = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+    if !spec.apart { hear_ctrl_c(); }
+    let _serial = serial();
     let stdio = [inheritable(spec.stdio[0])?, inheritable(spec.stdio[1])?, inheritable(spec.stdio[2])?];
     let call = Call { application: &application, line: &mut line, dir: &dir, block: &block, stdio: &stdio, console: console_flag(spec.apart) };
     match Attributes::new(&stdio, Some(job)) {
@@ -266,7 +276,7 @@ fn environment(entries: &[Vec<u8>]) -> io::Result<Vec<u16>> {
 }
 
 /// An inheritable duplicate of HANDLE, for one spawn.
-fn inheritable(handle: &OwnedHandle) -> io::Result<OwnedHandle> {
+pub(super) fn inheritable(handle: &OwnedHandle) -> io::Result<OwnedHandle> {
     let mut duplicate: HANDLE = std::ptr::null_mut();
     // UNSAFE(std duplicates a handle only without inheritance)
     // SAFETY: this process's pseudo-handle twice, an open handle, and a handle to fill.
@@ -277,20 +287,30 @@ fn inheritable(handle: &OwnedHandle) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(duplicate) })
 }
 
-/// The window flag: none when this process has a console, which the child
-/// then shares (Ctrl-Break reaches it); else, and for a child APART, a hidden
-/// console of its own.
-fn console_flag(apart: bool) -> u32 {
-    if !apart && console_attached() { 0 } else { CREATE_NO_WINDOW }
+/// Ctrl-C turned back on in this process, once, before its first child that
+/// is to hear it: a process started in a group of its own (by a launcher
+/// that did) has it off, and what it starts inherits that, so no
+/// `interrupt-process` would reach a child relying on Windows's own Ctrl-C
+/// handling. The null routine with FALSE, never with TRUE, which turns it
+/// off for the children (`sys_windows.rs`); the terminal's helper does the
+/// same for its shell (`conpty.rs`). A live session's own console routine
+/// still takes Ctrl-C for the editor; a batch session, which keeps Windows's
+/// default, is ended by a Ctrl-C typed in its console from its first such
+/// child on, where GNU, which never clears the flag, would ignore it.
+fn hear_ctrl_c() {
+    static HEARD: std::sync::Once = std::sync::Once::new();
+    HEARD.call_once(|| {
+        // UNSAFE(std sets no console control flag)
+        // SAFETY: the null routine with FALSE only clears this process's own flag.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
+    });
 }
 
-/// Whether this process is attached to a console: what a child shares, and
-/// what carries Ctrl-Break to it.
-pub(super) fn console_attached() -> bool {
-    let mut ids = [0u32; 4];
-    // UNSAFE(std does not say whether a console is attached)
-    // SAFETY: a buffer of four ids; the count is all that is read.
-    unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 4) > 0 }
+/// The console flags: a hidden console of the child's own, where Ctrl-C
+/// reaches it (`console`); for a child APART, also a process group of its
+/// own, Ctrl-C off in it, as it was before it had its own console.
+fn console_flag(apart: bool) -> u32 {
+    if apart { CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP } else { CREATE_NO_WINDOW }
 }
 
 /// An attribute list: the handles to inherit, and the job to join; deleted
@@ -378,7 +398,7 @@ impl Call<'_> {
         info.StartupInfo.hStdOutput = self.stdio[1].as_raw_handle();
         info.StartupInfo.hStdError = self.stdio[2].as_raw_handle();
         info.lpAttributeList = attributes.list();
-        let flags = flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP | self.console;
+        let flags = flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | self.console;
         let mut process = PROCESS_INFORMATION::default();
         // UNSAFE(std's Command inherits every inheritable handle and names no job)
         // SAFETY: NUL-terminated application name and directory, a mutable
