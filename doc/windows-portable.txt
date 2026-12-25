@@ -162,6 +162,12 @@ Linux. Romacs says so when you ask for one, and in a PDF file's window.
 Text that older console programs write in the language of the system, such as
 Chinese from `dir', may show wrong. Programs that write UTF-8 are right.
 
+Scripts whose letters join into syllables, as Hindi and the other scripts of
+India, and Burmese, are drawn letter by letter, as on Linux: their conjuncts
+are missing, and a vowel sign that belongs before its consonant shows after
+it. They type and save right. Chinese, Vietnamese, Greek and Latin text draws
+right.
+
 Moving a file onto WSL's \\wsl.localhost share fails and keeps the
 original; so may moving one onto a FAT or exFAT drive.
 
