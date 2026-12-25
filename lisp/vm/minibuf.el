@@ -204,7 +204,7 @@ File completion uses `lambda' for this read and nil for a nested read."
 
 (defun romacs--minibuf-read-input (buffer prompt keymap initial pos input-method)
   "Run the command loop for PROMPT and return the answer from BUFFER."
-  (let ((prompt-end (romacs--minibuf-insert-prompt prompt)))
+  (progn (romacs--minibuf-insert-prompt prompt)
     (when initial
       (insert initial)
       (forward-char pos))
@@ -216,9 +216,11 @@ File completion uses `lambda' for this read and nil for a nested read."
       (run-hooks 'minibuffer-setup-hook))
     (romacs--recursive-edit-1)
     (set-buffer buffer)
+    ;; minibuf.c read_minibuf: the input after the prompt's field as it stands
+    ;; now, so what the window shows is what returns.
     (if minibuffer-allow-text-properties
-        (buffer-substring prompt-end (point-max))
-      (buffer-substring-no-properties prompt-end (point-max)))))
+        (minibuffer-contents)
+      (minibuffer-contents-no-properties))))
 
 (defun romacs--minibuf-end-command (buffer keys prefix)
   "Run the exit hook in BUFFER before restoring the caller's KEYS and PREFIX."

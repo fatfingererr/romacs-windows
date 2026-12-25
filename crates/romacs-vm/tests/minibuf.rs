@@ -47,6 +47,25 @@ fn prompt_shape_matches_gnu() {
     }
 }
 
+/// minibuf.c `read_minibuf` returns `minibuffer-contents` as it stands at the
+/// exit, from the prompt's field measured then, not from where the prompt
+/// ended when it was inserted. A setup hook that erased the prompt (as the
+/// GUI's echo area once did, from a parked turn's return: G4 F2) leaves the
+/// whole typed text the answer, and so does one that deleted the prompt
+/// alone. These two answers are GNU 31.1's (the supplementary Windows
+/// oracle, batch, `executing-kbd-macro` t), not the pinned 32.0.50 the
+/// file's other answers come from, which is not available on Windows.
+#[test]
+fn the_answer_is_the_input_after_the_prompt_s_field_at_the_exit() {
+    let mut vm = Vm::new();
+    for (source, gnu) in [
+        (keys("\"~/romacs-g4-test/x\\r\"", "(let ((minibuffer-setup-hook (list (lambda () (let ((inhibit-read-only t)) (erase-buffer)))))) (read-from-minibuffer \"Find file: \"))"), "\"~/romacs-g4-test/x\""),
+        (keys("\"abc\\r\"", "(let ((minibuffer-setup-hook (list (lambda () (let ((inhibit-read-only t)) (delete-region (point-min) (minibuffer-prompt-end))))))) (read-from-minibuffer \"Find file: \" \"init\"))"), "\"initabc\""),
+    ] {
+        assert_eq!(eval(&mut vm, &source), gnu, "{source}");
+    }
+}
+
 /// A command typed at the prompt allocates until the collector runs while the
 /// primitive is suspended in its T2 continuation. PROMPT, INITIAL-CONTENTS and
 /// DEFAULT-VALUE wait only in traced registers; their identity (`eq') and
