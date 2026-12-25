@@ -228,5 +228,91 @@ say) and harness 4343; `process-attributes' is the function ATTRIBUTES, and
       (should (equal signals (list (list process 'TERM))))
       (should (eq (romacs-agent-state session) 'running)))))
 
+;;; Its editor gone: a child session reopened, stopped, or held (T-ALPHA-AGENT-FINALIZATION)
+
+(defun romacs-agent-child-tests--mark (session how)
+  "Mark SESSION stopped as HOW says: `user' (an empty marker, as
+`romacs-agent-stop' writes it), `reaped', or nil for none."
+  (let ((file (expand-file-name "stopped" (romacs-agent-dir session))))
+    (pcase how
+      ('user (with-temp-file file))
+      ('reaped (with-temp-file file (insert "reaped")))
+      (_ (when (file-exists-p file) (delete-file file))))))
+
+(defun romacs-agent-child-tests--write (session item)
+  "SESSION's user writes ITEM to it, its harness still there, nothing sent."
+  (cl-letf (((symbol-function 'process-live-p) #'always)
+            ((symbol-function 'romacs-agent--dispatch) #'ignore))
+    (romacs-agent--opened session item)))
+
+(defmacro romacs-agent-child-tests--gone (gone &rest body)
+  "BODY with every supervisor's pid GONE (non-nil) or still running, and
+every session one a supervisor ran (`romacs-agent--recorded-p')."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'romacs-agent--host-pid-gone-p) (lambda (_) ,gone))
+             ((symbol-function 'romacs-agent--recorded-p) #'always))
+     ,@body))
+
+(ert-deftest romacs-agent-child-ended-with-its-editor-reads-idle ()
+  ;; J-6: a child supervisor ended with its editor; the next editor finds
+  ;; nothing to attach to.  Not a live detached session: idle, its
+  ;; conversation kept, and not ended, so its next message resumes it.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'detached)))
+    (romacs-agent-child-tests--gone t
+      (should (romacs-agent--ended-with-editor-p session))
+      (should (eq (romacs-agent--unsupervised-state session) 'idle))
+      (should-not (romacs-agent--ended-p session))
+      (should (eq (romacs-agent-ui--state-key session) 'idle)))))
+
+(ert-deftest romacs-agent-child-ended-with-its-editor-is-resumed-by-a-message ()
+  ;; Its next message resumes it, once, and nothing else is asked of it.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'idle))
+        (resumed 0))
+    (romacs-agent-child-tests--gone t
+      (cl-letf (((symbol-function 'romacs-agent-resume) (lambda (_) (cl-incf resumed)))
+                ((symbol-function 'romacs-agent--attach) (lambda (&rest _) (error "Nothing to attach to"))))
+        (romacs-agent--open session)
+        (should (= resumed 1))))))
+
+(ert-deftest romacs-agent-child-supervisor-still-running-is-not-resumed ()
+  ;; Another editor's child still runs it: no second supervisor.  It is
+  ;; left as it was (not idle), and a message to it is refused.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'detached))
+        (resumed 0))
+    (romacs-agent-child-tests--gone nil
+      (cl-letf (((symbol-function 'romacs-agent-resume) (lambda (_) (cl-incf resumed))))
+        (should-not (romacs-agent--ended-with-editor-p session))
+        (should (eq (romacs-agent--unsupervised-state session) 'detached))
+        (should (romacs-agent--ended-p session))
+        (should-error (romacs-agent--open session) :type 'user-error)
+        (should (= resumed 0))))))
+
+(ert-deftest romacs-agent-child-only-a-child-or-unstopped-one-ended-with-its-editor ()
+  ;; A detached supervisor gone, or a session its user stopped, is not one
+  ;; that ended with its editor: each keeps its own way.
+  (romacs-agent-child-tests--gone t
+    (let ((detached (romacs-agent-child-tests--session :options '(:supervision detached) :state 'detached)))
+      (should-not (romacs-agent--ended-with-editor-p detached))
+      (should (eq (romacs-agent--unsupervised-state detached) 'detached)))
+    (let ((stopped (romacs-agent-child-tests--session :options '(:supervision child) :state 'detached)))
+      (romacs-agent-child-tests--mark stopped 'user)
+      (should-not (romacs-agent--ended-with-editor-p stopped))
+      (should (eq (romacs-agent--unsupervised-state stopped) 'ended)))))
+
+(ert-deftest romacs-agent-child-refusal-says-where-it-runs ()
+  ;; Two editors: a child session another editor's supervisor still runs
+  ;; is refused here with where it runs, not as one that ended.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'detached)))
+    (cl-letf (((symbol-function 'romacs-agent--host-pid) (lambda (_) 4242)))
+      (romacs-agent-child-tests--gone nil
+        (should (romacs-agent--elsewhere-p session))
+        (should (string-match-p "runs in another editor" (romacs-agent--ended-text session))))
+      (romacs-agent-child-tests--gone t
+        (should-not (romacs-agent--elsewhere-p session))
+        (should (string-match-p "has ended" (romacs-agent--ended-text session))))
+      (romacs-agent-child-tests--mark session 'user)
+      (romacs-agent-child-tests--gone nil
+        (should-not (romacs-agent--elsewhere-p session))))))
+
 (provide 'romacs-agent-child-tests)
 ;;; romacs-agent-child-tests.el ends here

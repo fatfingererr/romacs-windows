@@ -643,6 +643,25 @@ the lock it held says (`romacs--agent-host-gone-p')."
     (if (eq system-type 'windows-nt) (ignore-errors (romacs--agent-host-gone-p (romacs-agent-dir session)))
       (not (eql (signal-process pid 0) 0)))))
 
+(defun romacs-agent--ended-with-editor-p (session)
+  "Whether SESSION's supervisor was an editor's child and is gone, and
+nothing stopped it: not a per-turn harness's, supervised as `child'
+\(`romacs-agent--detached-p' nil), not attached, not stopped
+\(`romacs-agent-stopped'), its state none of `starting', `ended' (its
+records say it ended) and `unstarted', and the supervisor its
+`host.json' names gone (`romacs-agent--host-pid-gone-p').  It ended
+with its editor (or by a fault): nothing runs it and nothing can be
+attached to.  Its
+conversation is kept, and its next message resumes it, as an asleep
+one's does.  One another editor's child still runs is not gone."
+  (and (not (romacs-agent--per-turn-p session))
+       (not (romacs-agent-stopped session))
+       (not (romacs-agent--detached-p session))
+       (not (process-live-p (romacs-agent-connection session)))
+       (not (memq (romacs-agent-state session) '(starting ended unstarted)))
+       (romacs-agent--host-pid-gone-p session)
+       t))
+
 (defun romacs-agent-harness-pid (session)
   "The pid of SESSION's harness, from its supervisor's record."
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))

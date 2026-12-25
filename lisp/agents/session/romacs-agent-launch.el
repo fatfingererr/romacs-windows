@@ -685,6 +685,8 @@ unstarted if none did."
   (let ((state (romacs-agent-state session)) (per-turn (romacs-agent--per-turn-p session)))
     (unless (or (eq state 'ended) (and per-turn (eq state 'idle)))
       (cond ((romacs-agent-stopped session) (romacs-agent--ended-state session))
+            ;; An editor's child supervisor ended with it: idle, its next message resumes it.
+            ((romacs-agent--ended-with-editor-p session) 'idle)
             ((or per-turn (romacs-agent--recorded-p session)) 'detached)
             (t 'unstarted)))))
 

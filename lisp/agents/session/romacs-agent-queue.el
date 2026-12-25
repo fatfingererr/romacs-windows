@@ -299,11 +299,14 @@ one's starts a turn."
 (defun romacs-agent--open (session)
   "Start what lets SESSION's waiting messages go: a supervisor still
 running is attached; a stopped harness is resumed once it has gone
-\(`romacs-agent--sentinel' resumes it otherwise).  An ended harness is
-not resumed by a message: `user-error' says to resume it."
+\(`romacs-agent--sentinel' resumes it otherwise); so is one whose child
+supervisor ended with its editor
+\(`romacs-agent--ended-with-editor-p').  An ended harness is not resumed by
+a message: `user-error' says to resume it."
   (cond ((romacs-agent--per-turn-p session))
         ((romacs-agent-stopped session)
          (unless (process-live-p (romacs-agent-connection session)) (romacs-agent-resume session)))
+        ((romacs-agent--ended-with-editor-p session) (romacs-agent-resume session))
         ((romacs-agent--ended-p session) (romacs-agent--message-ended session))
         ;; Its socket there: attached, else nothing listens on it.
         ((not (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting)

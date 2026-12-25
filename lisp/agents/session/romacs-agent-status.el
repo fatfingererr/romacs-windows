@@ -11,6 +11,8 @@
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-watch-state)
 
+(declare-function romacs-agent--ended-with-editor-p "romacs-agent-journal" (session))
+
 (defvar romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal)
   "Persisted session IDs with live descendants, updated by the worker batch.")
 
@@ -104,7 +106,9 @@ completion went to its parent: not news to the user."
           ((romacs-agent-ui--workers-live-p session) 'waiting)
           ((romacs-agent-settled-p session) 'settled)
           ((romacs-agent-cancelled session) 'ended)
-          ((eq state 'detached) 'detached)
+          ;; Its child supervisor gone with its editor, or by a fault: nothing to
+          ;; attach to, it reads as an idle one does (its last turn's result, unread).
+          ((and (eq state 'detached) (not (romacs-agent--ended-with-editor-p session))) 'detached)
           ((eq state 'unstarted) 'unstarted)
           ((and (romacs-agent-unseen-p session) (not (romacs-agent-failed session))
                 (not (plist-get (romacs-agent-options session) :parent)))

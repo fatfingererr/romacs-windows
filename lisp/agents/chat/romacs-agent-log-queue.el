@@ -128,13 +128,24 @@ rows says how it goes back."
                      'romacs-agent-log-queue-label t)
        ""))))
 
+(defun romacs-agent-log-queue--held-text (session)
+  "Why the messages waiting for SESSION do not go on their own, or nil:
+its harness ended and nothing resumes it (`romacs-agent--ended-p'); or,
+its harness gone, its child supervisor ended with its editor
+\(`romacs-agent--ended-with-editor-p': a resume or any next message lets
+them go)."
+  (cond ((romacs-agent--ended-p session) " ended: delivery waits for a resume")
+        ((process-live-p (romacs-agent-connection session)) nil)
+        ((romacs-agent--ended-with-editor-p session)
+         " ended with its editor: held until it is resumed or sent a message")))
+
 (defun romacs-agent-log-queue--resume-line (session)
-  "The line under the messages waiting for SESSION, loaded, when its
-harness ended and nothing resumes it (`romacs-agent--ended-p'): they go
-once it is resumed, and the command that resumes it; else the empty
+  "The line under the messages waiting for SESSION, loaded, when they do
+not go on their own (`romacs-agent-log-queue--held-text'): why, and
+the command that resumes it; else the empty
 string.  Said as long as it holds, whatever exits or replays said it."
-  (if (not (and session (romacs-agent-queue session) (romacs-agent--ended-p session))) ""
-    (propertize (concat "  " (propertize (concat (romacs-agent-glyph 'ended) " ended: delivery waits for a resume")
+  (if (not (and session (romacs-agent-queue session) (romacs-agent-log-queue--held-text session))) ""
+    (propertize (concat "  " (propertize (concat (romacs-agent-glyph 'ended) (romacs-agent-log-queue--held-text session))
                                          'face 'romacs-agent-log-queued-resume)
                         (propertize " · " 'face 'romacs-agent-log-queued)
                         ;; Its key as this chat's active maps bind it now.

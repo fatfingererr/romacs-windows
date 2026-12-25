@@ -101,9 +101,23 @@ the turn it was sent into.  The driver decides when it can steer."
                         (not (plist-get state :renew-block)))))
       (plist-get state :renew-continuation))))
 
+(defun romacs-agent--elsewhere-p (session)
+  "Whether SESSION runs as another editor's child: supervised as `child',
+not attached here, not stopped, and the supervisor its `host.json' names
+still running (`romacs-agent--host-pid-gone-p' nil)."
+  (and (not (romacs-agent--per-turn-p session))
+       (not (romacs-agent--detached-p session))
+       (not (process-live-p (romacs-agent-connection session)))
+       (not (romacs-agent-stopped session))
+       (integerp (romacs-agent--host-pid session))
+       (not (romacs-agent--host-pid-gone-p session))))
+
 (defun romacs-agent--ended-text (session)
-  "What a refusal of SESSION, its harness ended, says."
-  (format "Session %s has ended. Resume it to continue." (romacs-agent-title session)))
+  "What a refusal of SESSION, its harness ended, says; one another
+editor's child runs (`romacs-agent--elsewhere-p') says that instead."
+  (if (romacs-agent--elsewhere-p session)
+      (format "Session %s runs in another editor: use it there." (romacs-agent-title session))
+    (format "Session %s has ended. Resume it to continue." (romacs-agent-title session))))
 
 (defun romacs-agent--message-ended (session)
   "Refuse a message or a control line to SESSION until its harness is resumed."
@@ -126,9 +140,12 @@ When ATTACHED, let the replay finish before deciding."
 resumed (`romacs-agent--open' refuses one): its records say so, or it
 is neither attached, starting, nor has a supervisor's socket to attach
 to.  A per-turn harness's or a stopped one's never has: a message starts
-or resumes it.  A socket nothing listens on is found only by attaching."
+or resumes it.  Nor has one whose child supervisor ended with its editor
+\(`romacs-agent--ended-with-editor-p'): its next message resumes it.  A
+socket nothing listens on is found only by attaching."
   (and (not (romacs-agent--per-turn-p session))
        (not (romacs-agent-stopped session))
+       (not (romacs-agent--ended-with-editor-p session))
        (let ((attached (process-live-p (romacs-agent-connection session))))
          (or (romacs-agent--records-ended-p session attached)
              (not (or attached (eq (romacs-agent-state session) 'starting)
