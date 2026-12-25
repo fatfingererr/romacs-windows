@@ -108,8 +108,8 @@ Then:
 - It runs until you stop it. An idle one is not put to sleep.
 - Stopping holds what waits: a message still waiting stays in the queue until
   you resume the session or write to it.
-- After stopping a session that was still starting, keep Romacs open until
-  the session reads ended.
+- Stopping one that is still starting holds too: it runs nothing until you
+  resume it or write to it, whether or not Romacs stays open.
 - What a session asked you stays yours: an editor opened later, whatever it is
   set to, does not answer it. One set to allow allows the session's next run,
   unless that run takes up a turn that asked you.

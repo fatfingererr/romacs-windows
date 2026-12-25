@@ -703,12 +703,39 @@ record: a record an earlier definition made reads it the same."
   (when-let* ((dir (romacs-agent-dir session)))
     (file-exists-p (expand-file-name "stopped" dir))))
 
+(defvar romacs-agent--marks-given (make-hash-table :test #'eq :weakness 'key)
+  "Each session to how many `stopped' marks this editor has written it
+\(`romacs-agent--set-stopped'): its user's Stops, its reaper's.")
+
+(defvar romacs-agent--launch-marks (make-hash-table :test #'eq :weakness 'key)
+  "Each session whose launch was asked for to how many `stopped' marks it
+had been given then (`romacs-agent--launch-asked').")
+
+(defun romacs-agent--launch-asked (session &optional unless-asked)
+  "Note that SESSION's launch is asked for now, before anything of it may
+wait: a mark given SESSION after this stays on disk through that launch
+\(`romacs-agent--stopped-since-asked-p').  UNLESS-ASKED: keep an ask
+noted already."
+  (unless (and unless-asked (gethash session romacs-agent--launch-marks))
+    (puthash session (gethash session romacs-agent--marks-given 0) romacs-agent--launch-marks)))
+
+(defun romacs-agent--stopped-since-asked-p (session)
+  "Whether SESSION was given a `stopped' mark since its launch was asked
+for (`romacs-agent--launch-asked').  Its launch then keeps the mark, and
+its supervisor starts no harness for it (crates/romacs-mcp/src/host.rs,
+`stopped_since_launch'): a Stop given while a resume waited is not taken
+away by that resume.  The ask stays until the next one replaces it, so a
+second launch in flight keeps the mark too."
+  (let ((at (gethash session romacs-agent--launch-marks)))
+    (and at (/= at (gethash session romacs-agent--marks-given 0)) t)))
+
 (defun romacs-agent--set-stopped (session stopped)
   "Mark SESSION STOPPED by this editor, or not; STOPPED `reaped' when it
 was put to sleep (`romacs-agent-reaped-p').
 Return non-nil when an existing stop marker was removed."
   (when-let* ((dir (romacs-agent-dir session)))
     (let ((file (expand-file-name "stopped" dir)))
+      (when stopped (cl-incf (gethash session romacs-agent--marks-given 0)))
       (if stopped
           (with-temp-file file (when (eq stopped 'reaped) (insert "reaped")))
         (when (file-exists-p file)

@@ -175,6 +175,7 @@ Both encodings use the same request id and turn uuid."
 attached IMAGES; MESSAGES as `romacs-agent--input' says.  The supervisor
 journals the prompt and gives it to the harness itself, so the turn goes
 on whatever becomes of this server."
+  (romacs-agent--launch-asked session)
   (when messages
     ;; Its prompt's record is the supervisor's: the messages' go before
     ;; it, read with it (`romacs-agent--record').
@@ -212,6 +213,7 @@ replaces an earlier one.")
 
 (defun romacs-agent--attempt (session)
   "Begin a launch attempt of SESSION: its token."
+  (romacs-agent--launch-asked session t)
   (romacs-agent--attempt-over session)
   (romacs-agent--drop-stop session)
   (let ((token (list 'attempt)))
@@ -335,7 +337,8 @@ began: the error then reaches that caller too."
   (romacs-agent--end-notes-host session)
   ;; The process launching it attaches it: its relays lead here from the start.
   (romacs-agent-relay-claimed (romacs-agent-id session))
-  (romacs-agent--set-stopped session nil))
+  ;; A Stop given while this launch waited stays, for its supervisor to find.
+  (unless (romacs-agent--stopped-since-asked-p session) (romacs-agent--set-stopped session nil)))
 
 (defun romacs-agent--run-approval (session)
   "The approval policy of SESSION's run launched now: this editor's
@@ -731,6 +734,7 @@ that no supervisor out of reach has it (`romacs-agent--out-of-reach')."
 
 (defun romacs-agent--resume-now (session)
   "Resume SESSION (`romacs-agent-resume'), its launch once it is moved."
+  (romacs-agent--launch-asked session)
   (romacs-agent--check-resume session)
   (remhash session romacs-agent--relaunching)
   (romacs-agent--rehome session)

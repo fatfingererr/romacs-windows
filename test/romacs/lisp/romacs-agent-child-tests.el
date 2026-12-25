@@ -517,5 +517,51 @@ every session one a supervisor ran (`romacs-agent--recorded-p')."
       (should (romacs-agent--stopped-by-user-p session))
       (should (= stopped 1)))))
 
+(ert-deftest romacs-agent-child-stop-while-a-launch-waits-is-kept-for-its-supervisor ()
+  ;; Its user resumes it, then stops it while that resume waits (a turn
+  ;; parks reading the journal before the launch): the launch keeps the
+  ;; Stop's mark, so its supervisor starts no harness.  Without that Stop,
+  ;; the launch takes the earlier Stop's mark away, as a resume does.
+  (cl-letf (((symbol-function 'romacs-agent--when-attached) #'ignore)
+            ((symbol-function 'romacs-agent-watch-stop) #'ignore)
+            ((symbol-function 'romacs-agent-relay-claimed) #'ignore))
+    (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'starting)))
+      (romacs-agent--set-stopped session t)
+      (romacs-agent--launch-asked session)
+      (romacs-agent-stop session)
+      (romacs-agent--before-launch session)
+      (should (romacs-agent--stopped-by-user-p session)))
+    (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'starting)))
+      (romacs-agent--set-stopped session t)
+      (romacs-agent--launch-asked session)
+      (romacs-agent--before-launch session)
+      (should-not (romacs-agent-stopped session)))))
+
+(ert-deftest romacs-agent-child-a-resume-notes-its-ask-before-it-may-wait ()
+  ;; The ask is noted before anything of the resume may park a turn: its
+  ;; checks read files.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended))
+        (noted nil))
+    (remhash session romacs-agent--launch-marks)
+    (cl-letf (((symbol-function 'romacs-agent--check-resume)
+               (lambda (s) (setq noted (and (gethash s romacs-agent--launch-marks) t)) (user-error "Checked"))))
+      (should-error (romacs-agent-resume session) :type 'user-error))
+    (should noted)))
+
+(ert-deftest romacs-agent-child-stop-while-two-launches-wait-is-kept-by-both ()
+  ;; Resumed twice before either launches (a second resume, a message),
+  ;; then stopped: neither launch takes the Stop's mark away.
+  (cl-letf (((symbol-function 'romacs-agent--when-attached) #'ignore)
+            ((symbol-function 'romacs-agent-watch-stop) #'ignore)
+            ((symbol-function 'romacs-agent-relay-claimed) #'ignore))
+    (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'starting)))
+      (romacs-agent--launch-asked session)
+      (romacs-agent--launch-asked session)
+      (romacs-agent-stop session)
+      (romacs-agent--before-launch session)
+      (should (romacs-agent--stopped-by-user-p session))
+      (romacs-agent--before-launch session)
+      (should (romacs-agent--stopped-by-user-p session)))))
+
 (provide 'romacs-agent-child-tests)
 ;;; romacs-agent-child-tests.el ends here

@@ -237,14 +237,15 @@ own: the task's parent merges the task's.  Return the new session."
 (defun romacs-agent--stop-again-once-attached (session)
   "SESSION, stopped by its user while it starts, its stop put off until it
 is attached (`romacs-agent--stop-harness'): its `stopped' marker is
-written again then, before that stop, as its launch clears the marker
-\(`romacs-agent--before-launch') when it runs after the Stop."
+written again then, before that stop, should its launch have cleared the
+marker (`romacs-agent--before-launch', which keeps one given since it was
+asked for)."
   (when (and (eq (romacs-agent-state session) 'starting)
              (not (romacs-agent-unit session))
              (not (and (eq system-type 'windows-nt) (romacs-agent--detached-p session)))
              (not (process-live-p (romacs-agent-connection session))))
     (romacs-agent--when-attached session (lambda ()
-                                           (romacs-agent--set-stopped session t)
+                                           (unless (romacs-agent-stopped session) (romacs-agent--set-stopped session t))
                                            (romacs-agent--stop-harness session)))))
 
 (defun romacs-agent-stop (session &optional reaped)
