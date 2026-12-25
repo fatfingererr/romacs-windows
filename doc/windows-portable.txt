@@ -12,7 +12,7 @@ with, through Vulkan. It does not use OpenGL: WGPU_BACKEND=gl draws with
 OpenGL instead, but then switching the input language (Win+Space) can freeze
 the window. It is tested on Windows 11 only; the release notes name the
 builds.
-Windows 10 and Windows 11 before 24H2 are not tested. Nothing has to be
+Windows 10 and Windows 11 before 26H2 are not tested. Nothing has to be
 installed: the C runtime these programs use is part of Windows.
 
 Check it
@@ -96,8 +96,9 @@ Claude Code is used unless your init file names others:
 
 Your init file is .config\romacs\init.el in your user folder.
 
-Sessions end with the editor. To let them go on without it, put this in your
-init file, before you start one:
+Sessions end with the editor. One you open in Romacs again goes on when you
+write to it, its conversation kept. To let them go on without the editor, put
+this in your init file, before you start one:
 
   (setq romacs-agent-host-supervision 'detached)
 
@@ -105,8 +106,10 @@ Then:
 - A session goes on when the editor closes, and is there when you open Romacs
   again. It ends when you sign out of Windows.
 - It runs until you stop it. An idle one is not put to sleep.
-- STOPPING IS NOT ALWAYS THE END: a session stopped while a message still
-  waits is started again to take it. Look at the session list after stopping.
+- Stopping holds what waits: a message still waiting stays in the queue until
+  you resume the session or write to it.
+- After stopping a session that was still starting, keep Romacs open until
+  the session reads ended.
 - What a session asked you stays yours: an editor opened later, whatever it is
   set to, does not answer it. One set to allow allows the session's next run,
   unless that run takes up a turn that asked you.
@@ -167,6 +170,10 @@ India, and Burmese, are drawn letter by letter, as on Linux: their conjuncts
 are missing, and a vowel sign that belongs before its consonant shows after
 it. They type and save right. Chinese, Vietnamese, Greek and Latin text draws
 right.
+
+Arabic, Hebrew and other scripts written from right to left are drawn from
+left to right, letter by letter, so words read backwards and Arabic letters do
+not join, as on Linux.
 
 Moving a file onto WSL's \\wsl.localhost share fails and keeps the
 original; so may moving one onto a FAT or exFAT drive.

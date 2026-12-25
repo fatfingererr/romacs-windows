@@ -36,7 +36,7 @@ and running on Windows itself, with no WSL, MSYS2 or Cygwin at run time.  This i
 
 **[0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1)**, the first
 Alpha, on upstream's v0.3.0, built with the hybrid C runtime: Microsoft's compiler runtime inside the programs, the Universal
-CRT Windows's own.  It is tested on Windows 11 only; the release notes name the builds.  Windows 10 and Windows 11 before 24H2
+CRT Windows's own.  It is tested on Windows 11 only; the release notes name the builds.  Windows 10 and Windows 11 before 26H2
 are not tested.
 
 | | Alpha 1 |
@@ -147,8 +147,8 @@ Every release has a `SHA256SUMS` signed with the project's SSH key:
 
 Compare the fingerprint `ssh-keygen -Y verify` prints with this one, not with a file from the release.  `ssh-keygen` 8.1 or
 later is part of Windows's optional OpenSSH Client; the download page shows how to tell whether you have it, and what to do if
-not.  The release commit and tag also carry Git signatures (GitHub shows them Verified).  The programs have no Authenticode
-signature, so Windows warns that the publisher is unknown.
+not.  The release commit and tag also carry Git signatures.  The programs have no Authenticode signature, so Windows may warn
+that the publisher is unknown.
 
 The complete corresponding source, every Rust package included, is published beside the zip.
 
