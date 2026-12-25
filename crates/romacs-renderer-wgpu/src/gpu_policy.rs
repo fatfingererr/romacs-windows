@@ -16,7 +16,23 @@ static MAKING_INSTANCE: Mutex<()> = Mutex::new(());
 /// (`test_gpu`).
 pub fn new_instance(descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
     let _one_at_a_time = MAKING_INSTANCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    wgpu::Instance::new(descriptor)
+    wgpu::Instance::new(without_wgl(descriptor, std::env::var("WGPU_BACKEND").is_ok()))
+}
+
+/// DESCRIPTOR, on Windows without OpenGL unless the user NAMED the backends
+/// (`WGPU_BACKEND`). wgpu's OpenGL instance there is a hidden top-level
+/// window, owned by a thread of its own that never reads its messages
+/// (wgpu-hal's `gles::wgl::create_instance_device`), and Windows sends the
+/// top-level windows of a process some messages and waits for each answer:
+/// the editor's window hung at its second switch of input language (Win+Space,
+/// an IME). The editor draws with Vulkan there (Direct3D 12 is tried, untested,
+/// where Vulkan is missing); an OpenGL adapter was only ever the last one
+/// chosen, and `WGPU_BACKEND=gl` still asks for OpenGL alone.
+fn without_wgl(mut descriptor: wgpu::InstanceDescriptor, named: bool) -> wgpu::InstanceDescriptor {
+    if cfg!(windows) && !named {
+        descriptor.backends.remove(wgpu::Backends::GL);
+    }
+    descriptor
 }
 
 /// The `RADV_PERFTEST` this process should run under, when that is not
@@ -336,6 +352,17 @@ pub mod test_gpu {
 mod tests {
     use super::*;
     use wgpu::{DeviceType, PowerPreference};
+
+    /// On Windows OpenGL is left out, so wgpu makes no WGL instance window,
+    /// unless `WGPU_BACKEND` named the backends; elsewhere nothing changes.
+    #[test]
+    fn opengl_is_left_out_on_windows_unless_the_backends_are_named() {
+        let all = || wgpu::InstanceDescriptor { backends: wgpu::Backends::all(), ..wgpu::InstanceDescriptor::new_without_display_handle() };
+        let left = without_wgl(all(), false).backends;
+        assert_eq!(left.contains(wgpu::Backends::GL), !cfg!(windows));
+        assert_eq!(left | wgpu::Backends::GL, wgpu::Backends::all());
+        assert_eq!(without_wgl(all(), true).backends, wgpu::Backends::all());
+    }
 
     #[test]
     fn the_preferred_kind_ranks_first_and_software_last() {

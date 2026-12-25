@@ -8,7 +8,10 @@ built on upstream's release v0.3.0. Not an official Romacs release.
 This is an Alpha. Expect defects and keep copies of files you care about.
 
 Needs: 64-bit (x86-64) Windows 11 and a graphics driver the editor can draw
-with. It is tested on Windows 11 only; the release notes name the builds.
+with, through Vulkan. It does not use OpenGL: WGPU_BACKEND=gl draws with
+OpenGL instead, but then switching the input language (Win+Space) can freeze
+the window. It is tested on Windows 11 only; the release notes name the
+builds.
 Windows 10 and Windows 11 before 24H2 are not tested. Nothing has to be
 installed: the C runtime these programs use is part of Windows.
 
