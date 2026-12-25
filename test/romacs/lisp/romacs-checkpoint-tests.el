@@ -718,10 +718,25 @@ knows; and an indirect buffer of it, edited."
     (let ((noninteractive nil))
       (cl-letf (((symbol-function 'input-pending-p) #'always)) (romacs-checkpoint--on-idle))
       (should-not (rct--directory-files))
-      (cl-letf (((symbol-function 'minibuffer-depth) (lambda () 1))) (romacs-checkpoint--on-idle))
-      (should-not (rct--directory-files))
-      (romacs-checkpoint--on-idle)
+      ;; A prompt or a recursive edit (the debugger's) waits no more, as GNU's
+      ;; auto-save at any depth: text typed while one is open is crash-safe.
+      (cl-letf (((symbol-function 'minibuffer-depth) (lambda () 1))
+                ((symbol-function 'recursion-depth) (lambda () 2)))
+        (romacs-checkpoint--on-idle))
       (should (= (length (rct--directory-files)) 1)))))
+
+(ert-deftest romacs-checkpoint-tests-the-idle-timer-never-enters-the-debugger ()
+  ;; Now that it runs at any depth: a failing write is a message, even with
+  ;; `debug-on-error', and a run inside a run (an idle period of the
+  ;; debugger it would otherwise open) writes nothing.
+  (rct--with
+    (let ((noninteractive nil) (debug-on-error t) (runs 0) said)
+      (cl-letf (((symbol-function 'romacs-checkpoint-now)
+                 (lambda () (setq runs (1+ runs)) (romacs-checkpoint--idle-timer) (error "Disk full")))
+                ((symbol-function 'message) (lambda (&rest args) (push (apply #'format args) said))))
+        (romacs-checkpoint--idle-timer))
+      (should (= runs 1))
+      (should (equal said '("Checkpoint not written: (error \"Disk full\")"))))))
 
 (ert-deftest romacs-checkpoint-tests-a-planned-restart-is-told-from-a-crash ()
   (rct--with

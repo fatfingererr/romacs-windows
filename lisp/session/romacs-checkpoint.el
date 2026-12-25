@@ -539,7 +539,7 @@ some (`romacs-checkpoint-auto-recover'); not after a planned restart."
 stale checkpoints once, from the command loop."
   (when (timerp romacs-checkpoint--timer) (cancel-timer romacs-checkpoint--timer))
   (setq romacs-checkpoint--timer
-        (run-with-idle-timer romacs-checkpoint-idle-delay t #'romacs-checkpoint--on-idle))
+        (run-with-idle-timer romacs-checkpoint-idle-delay t #'romacs-checkpoint--idle-timer))
   (romacs-checkpoint--hooks t)
   (unless (or noninteractive (eql romacs-checkpoint--checked (emacs-pid)))
     (setq romacs-checkpoint--checked (emacs-pid))

@@ -368,10 +368,23 @@ disk holds."
            (list :status 'written :file file :buffers count :ids ids))))))
 
 (defun romacs-checkpoint--on-idle ()
-  "Checkpoint from the idle timer, unless a key, a prompt or a recursive
-edit waits."
-  (unless (or noninteractive (input-pending-p) (> (minibuffer-depth) 0) (> (recursion-depth) 0))
+  "Checkpoint, unless a key waits.  A prompt or a recursive edit (the
+debugger's) is no reason to wait, as GNU's auto-save runs at any depth:
+its minibuffer and `*Backtrace*' are left out anyway."
+  (unless (or noninteractive (input-pending-p))
     (with-demoted-errors "Checkpoint not written: %S" (romacs-checkpoint-now))))
+
+(defvar romacs-checkpoint--writing nil
+  "Non-nil while the idle timer writes a checkpoint: a run inside it waits.")
+
+(defun romacs-checkpoint--idle-timer ()
+  "The idle timer's `romacs-checkpoint--on-idle': never inside another run
+(an idle period of a debugger it opened), its failure a message with
+`debug-on-error' bound to nil, never the debugger, whose recursive edit
+the timer would enter again."
+  (unless romacs-checkpoint--writing
+    (let ((romacs-checkpoint--writing t) (debug-on-error nil))
+      (romacs-checkpoint--on-idle))))
 
 (defun romacs-checkpoint--at-exit ()
   "On `kill-emacs-hook': delete this session's checkpoint when its text is
