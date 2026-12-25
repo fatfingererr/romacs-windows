@@ -33,12 +33,17 @@ Start
    C:\Users\You\Romacs. Any name will do, spaces included.
 2. Open romacs.cmd.
 
-A console window opens with the editor. Leave it alone. Ctrl-C typed in
-it does not end Romacs; Ctrl-Break may end programs Romacs started, such
-as a shell's command or an agent's session. Closing it ends Romacs
+A console window opens with the editor. Leave it alone. Ctrl-C and
+Ctrl-Break typed in it end neither Romacs nor the programs it started,
+which each have a hidden console of their own. Closing it ends Romacs
 without asking about unsaved buffers; their text is kept, and offered
 back when Romacs next starts, if Romacs ends within the few seconds
-Windows gives it. Quit with C-x C-c.
+Windows gives it. Quit with C-x C-c. The lines Romacs writes for tools
+(romacs-stall and others) go to %LOCALAPPDATA%\romacs\console.log, which
+the window shows only if Romacs ends with an error; a second Romacs started
+meanwhile writes console-2.log, and so on to console-9.log, after which it
+writes to the console. After a Ctrl-C typed in that window, an error closes it without
+showing the log.
 
 Romacs writes nothing in its own folder. Your settings, history and agent
 sessions are under your user folder.
@@ -53,6 +58,10 @@ ended by the second.
 If Romacs is killed or crashes, the next start brings back unsaved text from
 its last checkpoint, written after 15 seconds of idleness. Signing out or
 shutting down Windows ends Romacs the same way: save first.
+
+Saving a file keeps its previous version as a backup in
+.config\romacs\backups in your user folder, not beside the file, named
+after the file's whole path and ending in ~ (!drive_c!Users!You!notes.txt~).
 
 Agents
 ------
@@ -129,7 +138,16 @@ nor to a WSL folder named that way (\\wsl.localhost\...). A drive letter
 mapped to a share is followed.
 
 `M-x shell' runs your command prompt in a buffer, and `M-x eshell' a shell
-written in Lisp.
+written in Lisp. In `M-x shell', C-c C-c interrupts the command that runs,
+as Ctrl-C does in a console. A program Romacs or a package starts has a
+hidden console of its own, as in GNU Emacs: one that asks for something in
+its console, such as ssh asking for a password there, cannot be answered.
+
+Spelling (Flyspell, in text files) reads Hunspell dictionaries, which Windows
+does not have: until there is one, Flyspell turns itself off in a text file
+and says "No hunspell dictionary named en_US". Put en_US.aff and en_US.dic in
+.local\share\hunspell in your user folder, or name their folder in the
+DICPATH environment variable.
 
 Not there yet on Windows
 ------------------------

@@ -136,8 +136,9 @@ Download the portable zip from the
 [download page](https://fatfingererr.github.io/romacs-windows/) or the
 [release](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1), check it, extract it
 anywhere, and open `romacs.cmd`.  Nothing is installed, and no administrator rights are needed.  Leave the console window that
-opens with it alone: Ctrl-C there does not end Romacs, and closing it ends Romacs without asking about unsaved buffers, keeping their
-text for its next start if it ends within the few seconds Windows gives it; quit with `C-x C-c`.
+opens with it alone: Ctrl-C and Ctrl-Break there end neither Romacs nor the programs it started, and closing it ends Romacs without
+asking about unsaved buffers, keeping their text for its next start if it ends within the few seconds Windows gives it; quit with
+`C-x C-c`.
 
 Every release has a `SHA256SUMS` signed with the project's SSH key:
 
