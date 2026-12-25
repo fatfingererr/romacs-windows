@@ -1,5 +1,6 @@
 mod color;
 mod sprites;
+mod tricky;
 
 use super::types::GlyphAtlasError;
 use super::{
