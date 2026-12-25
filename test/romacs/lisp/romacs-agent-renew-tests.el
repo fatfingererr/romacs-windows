@@ -1119,6 +1119,20 @@ call and result, an answer and its result each."
     (romacs-agent-renew--finish session nil)
     (should (equal (mapcar #'car (romacs-agent-queue session)) '("late words" "waiting")))))
 
+(ert-deftest romacs-agent-renew-finished-again-queues-an-owed-turn-once ()
+  ;; Its relaunch held by its user's Stop, a renewal is finished again (the
+  ;; next editor's, here the same one's once more): the turn its harness
+  ;; was owed, still waiting, is not queued a second time.
+  (require 'romacs-agent-codex)
+  (romacs-agent-renew-tests--with 'codex
+    (setf (romacs-agent-driver-state session)
+          (list :thread "th" :ready t :owed (list (list :turn "turn/steer:4" "late words" nil))))
+    (romacs-agent--enqueue session (romacs-agent-item "waiting"))
+    (romacs-agent-renew--finish session nil)
+    (remhash session romacs-agent-renew--finishing)
+    (romacs-agent-renew--finish session nil)
+    (should (equal (mapcar #'car (romacs-agent-queue session)) '("late words" "waiting")))))
+
 (ert-deftest romacs-agent-renew-keeps-a-missed-steer-through-an-exit ()
   ;; Owed while held, then its harness exits (its run's state cleared)
   ;; before the renewal finishes: the turn still goes to the new one.

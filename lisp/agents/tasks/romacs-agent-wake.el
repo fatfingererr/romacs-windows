@@ -410,7 +410,10 @@ asked first: nil drops the message.  MESSAGES say whose it is
   ;; A parent whose harness was stopped or ended is resumed to take it.
   ;; A resume that fails leaves it admitted all the same: it waits in the
   ;; queue for the parent's next run, never dropped with the resume.
-  (unless (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting))
+  ;; One its user stopped is not resumed: it waits, held for its user
+  ;; (`romacs-agent--stop-holds-p').
+  (unless (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting)
+              (romacs-agent--stopped-by-user-p session))
     (condition-case err (romacs-agent--continue session)
       (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
   ;; No sender keeps it: kept for the resume, should it be refused.

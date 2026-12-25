@@ -662,6 +662,30 @@ one's does.  One another editor's child still runs is not gone."
        (romacs-agent--host-pid-gone-p session)
        t))
 
+(defun romacs-agent--stopped-by-user-p (session)
+  "Whether SESSION was stopped by its user (`romacs-agent-stop'), not put
+to sleep (`romacs-agent-reaped-p'): its marker is there and is no
+sleep's."
+  (and (romacs-agent-stopped session) (not (romacs-agent-reaped-p session))))
+
+(defvar romacs-agent--asked-to-go-on (make-hash-table :test #'eq :weakness 'key)
+  "Sessions stopped by their user to the messages their user wrote them
+since: those ask them to go on (`romacs-agent--asked-to-go-on-p').  Their
+next Stop forgets them (`romacs-agent-stop').")
+
+(defun romacs-agent--ask-to-go-on (session item)
+  "Keep, in this editor, that SESSION's user wrote ITEM to it after they
+stopped it (`romacs-agent--asked-to-go-on-p')."
+  (push item (gethash session romacs-agent--asked-to-go-on)))
+
+(defun romacs-agent--asked-to-go-on-p (session)
+  "Whether a message SESSION's user wrote to it since their last Stop
+still waits in its queue: it asks to go on, once nothing holds it (its
+harness gone, a selection made, a relaunch done)."
+  (and (cl-some (lambda (item) (memq item (romacs-agent-queue session)))
+                (gethash session romacs-agent--asked-to-go-on))
+       t))
+
 (defun romacs-agent-harness-pid (session)
   "The pid of SESSION's harness, from its supervisor's record."
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))

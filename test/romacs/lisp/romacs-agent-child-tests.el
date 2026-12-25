@@ -299,6 +299,44 @@ every session one a supervisor ran (`romacs-agent--recorded-p')."
       (should-not (romacs-agent--ended-with-editor-p stopped))
       (should (eq (romacs-agent--unsupervised-state stopped) 'ended)))))
 
+(ert-deftest romacs-agent-child-user-stop-holds-what-waits ()
+  ;; Stop by its user: a message waiting for the session is kept, and does
+  ;; not resume it once its supervisor has gone.  Put to sleep instead,
+  ;; its waiting messages still wake it (romacs#313).
+  (let* ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended))
+         (resumed 0))
+    (cl-letf (((symbol-function 'romacs-agent-resume) (lambda (_) (cl-incf resumed))))
+      (setf (romacs-agent-queue session) (list (romacs-agent-item "waiting" :kind 'next :user t)))
+      (romacs-agent-child-tests--mark session 'user)
+      (should (romacs-agent--stopped-by-user-p session))
+      (romacs-agent--resume-promised session)
+      (should (= resumed 0))
+      (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue session)) '("waiting")))
+      ;; Put to sleep, what waits wakes it (romacs#313).
+      (romacs-agent-child-tests--mark session 'reaped)
+      (should-not (romacs-agent--stopped-by-user-p session))
+      (romacs-agent--resume-promised session)
+      (should (= resumed 1)))))
+
+(ert-deftest romacs-agent-child-user-stop-resumes-for-its-users-message-only ()
+  ;; Stopped by its user, it is resumed by its user: a message they write
+  ;; opens it; another session's message, a delegated result or a
+  ;; delivery no sender keeps waits in its queue.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended))
+        (opened 0))
+    (romacs-agent-child-tests--mark session 'user)
+    (cl-letf (((symbol-function 'romacs-agent--open) (lambda (_) (cl-incf opened)))
+              ((symbol-function 'romacs-agent--dispatch) #'ignore))
+      (romacs-agent--opened session (romacs-agent-item "from another" :kind 'next :messages (list '(:from "x"))))
+      (romacs-agent--opened session)
+      (should (= opened 0))
+      (romacs-agent--opened session (romacs-agent-item "mine" :kind 'now :user t))
+      (should (= opened 1))
+      ;; Asleep, not stopped by its user: whatever comes opens it, as before.
+      (romacs-agent-child-tests--mark session 'reaped)
+      (romacs-agent--opened session)
+      (should (= opened 2)))))
+
 (ert-deftest romacs-agent-child-refusal-says-where-it-runs ()
   ;; Two editors: a child session another editor's supervisor still runs
   ;; is refused here with where it runs, not as one that ended.
@@ -313,6 +351,171 @@ every session one a supervisor ran (`romacs-agent--recorded-p')."
       (romacs-agent-child-tests--mark session 'user)
       (romacs-agent-child-tests--gone nil
         (should-not (romacs-agent--elsewhere-p session))))))
+
+(ert-deftest romacs-agent-child-stopped-chat-says-its-queue-is-held ()
+  ;; The line under the messages waiting for a session its user stopped
+  ;; says they are held until it is resumed or sent a message; nothing is
+  ;; said while it runs, or when nothing waits.
+  (require 'romacs-agent-log-queue)
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended)))
+    (should (equal (romacs-agent-log-queue--resume-line session) ""))
+    (setf (romacs-agent-queue session) (list (romacs-agent-item "waiting" :kind 'next :user t)))
+    (romacs-agent-child-tests--mark session 'user)
+    (should (string-match-p "stopped: held until it is resumed or sent a message"
+                            (substring-no-properties (romacs-agent-log-queue--resume-line session))))
+    (cl-letf (((symbol-function 'process-live-p) #'always))
+      (should (equal (romacs-agent-log-queue--resume-line session) "")))
+    ;; A renewal still holding it: a resume lets them go, not a message.
+    (setf (romacs-agent-renewing session) t)
+    (let ((line (substring-no-properties (romacs-agent-log-queue--resume-line session))))
+      (should (string-match-p "stopped: held until it is resumed" line))
+      (should-not (string-match-p "sent a message" line)))
+    (setf (romacs-agent-renewing session) nil)
+    ;; Ended with its editor, not stopped: held until a resume or its user's message.
+    (romacs-agent-child-tests--mark session nil)
+    (setf (romacs-agent-state session) 'idle)
+    (romacs-agent-child-tests--gone t
+      (should (string-match-p "ended with its editor: held until it is resumed or sent a message"
+                              (substring-no-properties (romacs-agent-log-queue--resume-line session)))))))
+
+(ert-deftest romacs-agent-child-user-stop-holds-a-task-result-and-an-agent-message ()
+  ;; Stopped by its user, a session is not resumed for a delegated task's
+  ;; result (`romacs-agent-tools--deliver') nor for its parent agent's
+  ;; message (`romacs-agent-tools--next-message'): each is queued, held.
+  ;; Put to sleep, it is resumed for them as upstream does.
+  (require 'romacs-agent-wake)
+  (require 'romacs-agent-task)
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended))
+        (continued 0) (queued nil))
+    (cl-letf (((symbol-function 'romacs-agent--continue) (lambda (_) (cl-incf continued)))
+              ((symbol-function 'romacs-agent-resume) (lambda (_) (error "Not resumed here")))
+              ((symbol-function 'romacs-agent--admit) (lambda (_ item &rest _) (push (romacs-agent-item-text item) queued)))
+              ((symbol-function 'romacs-agent-send-later) (lambda (_ text &rest _) (push text queued) (romacs-agent-item text))))
+      (romacs-agent-child-tests--mark session 'user)
+      (romacs-agent-tools--deliver session "a task's result" #'ignore nil (list '(:from "task")))
+      (romacs-agent-tools--next-message session "from its parent" nil nil (list '(:from "parent")) nil)
+      (should (= continued 0))
+      (should (equal (reverse queued) '("a task's result" "from its parent")))
+      (romacs-agent-child-tests--mark session 'reaped)
+      (romacs-agent-tools--deliver session "another result" #'ignore nil (list '(:from "task")))
+      (romacs-agent-tools--next-message session "again from its parent" nil nil (list '(:from "parent")) nil)
+      (should (= continued 2)))))
+
+(ert-deftest romacs-agent-child-message-as-it-stops-goes-once-its-harness-has-gone ()
+  ;; Its user stops it and writes to it before its harness has gone: once
+  ;; it has, it resumes and the message goes.  Their message dropped
+  ;; meanwhile, what else waits does not resume it; stopped again before
+  ;; then, it is held again: the last Stop wins.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'running))
+        (mine (romacs-agent-item "mine" :kind 'next :user t))
+        (theirs (romacs-agent-item "a task's result" :kind 'next :messages (list '(:from "task"))))
+        (resumed 0))
+    (cl-letf (((symbol-function 'romacs-agent-resume) (lambda (_) (cl-incf resumed))))
+      (romacs-agent-child-tests--mark session 'user)
+      (setf (romacs-agent-queue session) (list mine))
+      (romacs-agent-child-tests--write session mine)
+      (should (= resumed 0))
+      (should (romacs-agent--stopped-by-user-p session))
+      (romacs-agent--resume-promised session)
+      (should (= resumed 1))
+      ;; Dropped: only another's message waits.
+      (romacs-agent-child-tests--mark session 'user)
+      (setf (romacs-agent-queue session) (list mine theirs))
+      (romacs-agent-child-tests--write session mine)
+      (setf (romacs-agent-queue session) (list theirs))
+      (romacs-agent--resume-promised session)
+      (should (= resumed 1))
+      ;; Stopped again after writing.
+      (romacs-agent-child-tests--mark session 'user)
+      (setf (romacs-agent-queue session) (list mine))
+      (romacs-agent-child-tests--write session mine)
+      (cl-letf (((symbol-function 'romacs-agent--stop-harness) #'ignore)
+                ((symbol-function 'romacs-agent-watch-stop) #'ignore))
+        (romacs-agent-stop session))
+      (romacs-agent--resume-promised session)
+      (should (= resumed 1)))))
+
+(ert-deftest romacs-agent-child-user-stop-wins-over-a-selection-restart ()
+  ;; A selection that restarts it, its Stop given meanwhile: the selection
+  ;; is made, but runs nothing; unstopped, it goes on.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended))
+        (resumed 0))
+    (cl-letf (((symbol-function 'romacs-agent-resume) (lambda (_) (cl-incf resumed))))
+      (setf (romacs-agent-pending-selection session) (list :state 'resuming))
+      (romacs-agent-child-tests--mark session 'user)
+      (romacs-agent--resume-unless-held session)
+      (should (= resumed 0))
+      (should-not (romacs-agent-pending-selection session))
+      (romacs-agent-child-tests--mark session nil)
+      (setf (romacs-agent-pending-selection session) (list :state 'resuming))
+      (romacs-agent--resume-unless-held session)
+      (should (= resumed 1)))))
+
+(ert-deftest romacs-agent-child-message-during-a-selection-restart-goes-on-the-selection ()
+  ;; Its user stops it as a selection restarts it, and writes to it: once
+  ;; the selection is made, it goes on with it, their message first.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended))
+        (mine (romacs-agent-item "mine" :kind 'next :user t))
+        (resumed 0))
+    (cl-letf (((symbol-function 'romacs-agent-resume) (lambda (_) (cl-incf resumed))))
+      (romacs-agent-child-tests--mark session 'user)
+      (setf (romacs-agent-pending-selection session) (list :state 'resuming)
+            (romacs-agent-queue session) (list mine))
+      (romacs-agent-child-tests--write session mine)
+      (should (= resumed 0))
+      (romacs-agent--resume-unless-held session)
+      (should (= resumed 1))
+      (should-not (romacs-agent-pending-selection session)))))
+
+(ert-deftest romacs-agent-child-user-stop-wins-over-a-relaunch ()
+  ;; A relaunch (a rollback's, a renewal's), its Stop given meanwhile: what
+  ;; it had to do before its resume is done, and it stays stopped.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended))
+        (resumed 0) (before 0))
+    (cl-letf (((symbol-function 'romacs-agent-resume) (lambda (_) (cl-incf resumed))))
+      (unwind-protect
+          (progn
+            (puthash session t romacs-agent--relaunching)
+            (setf (romacs-agent-driver-state session) (list :relaunching t))
+            (romacs-agent-child-tests--mark session 'user)
+            (romacs-agent--resume-when-gone session 5 (lambda () (cl-incf before)))
+            (should (= resumed 0))
+            (should (= before 1))
+            (should-not (gethash session romacs-agent--relaunching))
+            (should-not (plist-get (romacs-agent-driver-state session) :relaunching))
+            ;; Its harness gone already as it relaunches (a renewal finished at
+            ;; a restart): the same.
+            (romacs-agent--relaunch session (lambda () (cl-incf before)))
+            (should (= resumed 0))
+            (should (= before 2))
+            ;; Its user wrote to it since: it goes on.
+            (let ((mine (romacs-agent-item "mine" :kind 'next :user t)))
+              (setf (romacs-agent-queue session) (list mine))
+              (romacs-agent-child-tests--write session mine))
+            (romacs-agent--relaunch session (lambda () (cl-incf before)))
+            (should (= resumed 1))
+            (romacs-agent-child-tests--mark session nil)
+            (puthash session t romacs-agent--relaunching)
+            (romacs-agent--resume-when-gone session 5 (lambda () (cl-incf before)))
+            (should (= resumed 2))
+            (should (= before 4)))
+        (remhash session romacs-agent--relaunching)))))
+
+(ert-deftest romacs-agent-child-stop-while-starting-is-kept-once-attached ()
+  ;; Stopped by its user as it starts: its launch clears the marker after
+  ;; the Stop wrote it; once attached, it is written again, then stopped.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'starting))
+        (stopped 0) (registered nil))
+    (cl-letf (((symbol-function 'romacs-agent--when-attached) (lambda (_ function &rest _) (setq registered function)))
+              ((symbol-function 'romacs-agent-watch-stop) #'ignore))
+      (romacs-agent-stop session)
+      (should registered)
+      ;; Its launch (`romacs-agent--before-launch').
+      (romacs-agent--set-stopped session nil)
+      (cl-letf (((symbol-function 'romacs-agent--stop-harness) (lambda (_) (cl-incf stopped))))
+        (funcall registered))
+      (should (romacs-agent--stopped-by-user-p session))
+      (should (= stopped 1)))))
 
 (provide 'romacs-agent-child-tests)
 ;;; romacs-agent-child-tests.el ends here

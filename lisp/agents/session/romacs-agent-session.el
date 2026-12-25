@@ -234,14 +234,30 @@ own: the task's parent merges the task's.  Return the new session."
                       ;; Journaled before its supervisor's first record, which follows on from it.
                       (lambda (fork) (romacs-agent--note fork (romacs-agent--fork-note session 0)))))
 
+(defun romacs-agent--stop-again-once-attached (session)
+  "SESSION, stopped by its user while it starts, its stop put off until it
+is attached (`romacs-agent--stop-harness'): its `stopped' marker is
+written again then, before that stop, as its launch clears the marker
+\(`romacs-agent--before-launch') when it runs after the Stop."
+  (when (and (eq (romacs-agent-state session) 'starting)
+             (not (romacs-agent-unit session))
+             (not (and (eq system-type 'windows-nt) (romacs-agent--detached-p session)))
+             (not (process-live-p (romacs-agent-connection session))))
+    (romacs-agent--when-attached session (lambda ()
+                                           (romacs-agent--set-stopped session t)
+                                           (romacs-agent--stop-harness session)))))
+
 (defun romacs-agent-stop (session &optional reaped)
   "End SESSION: its unit stops, ending the harness and everything it started.
 It reads ended, not detached: its supervisor, stopped too, journals no end.
 REAPED: its task is done and it only sleeps (`romacs-agent-reaped-p'); it
 reads idle, and its next message resumes it."
   (unless reaped (romacs-agent-watch-stop session))
+  ;; Its user's Stop: what they wrote as an earlier one took effect no longer resumes it.
+  (unless reaped (remhash session romacs-agent--asked-to-go-on))
   (romacs-agent--set-stopped session (if reaped 'reaped t))
   (prog1 (romacs-agent--stop-harness session)
+    (unless reaped (romacs-agent--stop-again-once-attached session))
     (unless (or reaped (process-live-p (romacs-agent-connection session))
                 (eq (romacs-agent-state session) 'starting))
       (setf (romacs-agent-state session) 'ended)

@@ -472,6 +472,15 @@ an exit, clearing its run's state, leaves the last kept."
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-renew--keep-owed)
 
+(defun romacs-agent-renew--queue-owed (session owed)
+  "Put the turns SESSION's harness was OWED, each (TEXT IMAGES), first in
+its queue, in their order: not one a finish before queued already and
+that still waits (its relaunch held by its user's Stop, an editor since,
+`romacs-agent--stop-holds-run-p')."
+  (dolist (turn (reverse owed))
+    (unless (cl-find (car turn) (romacs-agent-queue session) :key #'romacs-agent-item-text :test #'equal)
+      (romacs-agent--enqueue-first session (romacs-agent-item (car turn) :images (cadr turn) :kind 'next)))))
+
 (defun romacs-agent-renew--finish (session native)
   "Finish SESSION's journaled renewal to conversation NATIVE: its manifest
 says so, and its harness runs anew on it.  Once: its new run's note ends it."
@@ -485,8 +494,7 @@ says so, and its harness runs anew on it.  Once: its new run's note ends it."
                ;; What its harness was owed as turns of their own goes to
                ;; the new conversation first: its next run would lose it.
                (when-let* ((owed (or (romacs-agent-renew--owed-now session) (gethash session romacs-agent-renew--owed))))
-                 (dolist (turn (reverse owed))
-                   (romacs-agent--enqueue-first session (romacs-agent-item (car turn) :images (cadr turn) :kind 'next))))
+                 (romacs-agent-renew--queue-owed session owed))
                (remhash session romacs-agent-renew--owed)
                (let ((target (romacs-agent-renew--pending-target session)))
                  (romacs-agent--relaunch session (and target (lambda () (romacs-agent-renew--switch-to session target))))))

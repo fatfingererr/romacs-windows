@@ -131,11 +131,16 @@ rows says how it goes back."
 (defun romacs-agent-log-queue--held-text (session)
   "Why the messages waiting for SESSION do not go on their own, or nil:
 its harness ended and nothing resumes it (`romacs-agent--ended-p'); or,
-its harness gone, its child supervisor ended with its editor
-\(`romacs-agent--ended-with-editor-p': a resume or any next message lets
-them go)."
+its harness gone, its user stopped it (`romacs-agent--stopped-by-user-p':
+a resume or its user's next message lets them go, a resume only while a
+renewal or a rollback holds it, `romacs-agent--held-p'), or its child
+supervisor ended with its editor (`romacs-agent--ended-with-editor-p': a
+resume or any next message does)."
   (cond ((romacs-agent--ended-p session) " ended: delivery waits for a resume")
         ((process-live-p (romacs-agent-connection session)) nil)
+        ((and (romacs-agent--stopped-by-user-p session) (romacs-agent--held-p session))
+         " stopped: held until it is resumed")
+        ((romacs-agent--stopped-by-user-p session) " stopped: held until it is resumed or sent a message")
         ((romacs-agent--ended-with-editor-p session)
          " ended with its editor: held until it is resumed or sent a message")))
 

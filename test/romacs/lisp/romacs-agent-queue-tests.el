@@ -1277,7 +1277,9 @@ error event raised on a session, newest first, and `sent' each line written."
 
 ;; romacs#313: a session stopped here with messages waiting resumes for
 ;; them, as its attachment ends and as a restore brings them back; one
-;; ended otherwise is not resumed (its chat says they wait).
+;; ended otherwise is not resumed (its chat says they wait).  Here the rule
+;; is asked (`romacs-agent--resume-function'); this fork's rule holds a
+;; user's Stop (`romacs-agent--resume-unless-held', romacs-agent-child-tests.el).
 
 (defmacro romacs-agent-queue-tests--resuming (resumed &rest body)
   "BODY with each session the resume rule resumes pushed onto RESUMED."

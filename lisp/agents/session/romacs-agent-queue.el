@@ -354,6 +354,16 @@ on SESSION."
     (romacs-agent-settle session t))
   item)
 
+(defun romacs-agent--stop-holds-p (session item)
+  "Whether SESSION's Stop holds ITEM, just admitted (nil: a message no
+sender keeps, a tool's delivery): stopped by its user
+\(`romacs-agent--stopped-by-user-p'), it is resumed by its user only, by
+`romacs-agent-resume' or by a message they write (ITEM, theirs).
+Another session's message, a delegated task's result or Romacs's own
+prompt waits, kept and shown in its queue, and goes once it is resumed."
+  (and (romacs-agent--stopped-by-user-p session)
+       (not (and item (romacs-agent-item-user item)))))
+
 (defun romacs-agent--opened (session &optional item)
   "Start what lets SESSION's waiting messages go, and dispatch.  ITEM,
 when given, is taken out of the queue should that fail, or its own write
@@ -363,8 +373,14 @@ write failed stays first for its next chance, and ITEM waits behind it."
   (let ((romacs-agent--failed (list session)))
     (condition-case err
         (progn
+          ;; Stopped by its user, what they write asks it to go on once nothing
+          ;; holds it: its harness gone, a selection made, a relaunch done.
+          (when (and item (romacs-agent-item-user item) (romacs-agent--stopped-by-user-p session))
+            (romacs-agent--ask-to-go-on session item))
           ;; Not while its selection changes or something holds it: that resumes it.
-          (unless (or (romacs-agent-pending-selection session) (romacs-agent--held-p session))
+          ;; Nor, stopped by its user, for what they did not write (`romacs-agent--stop-holds-p').
+          (unless (or (romacs-agent-pending-selection session) (romacs-agent--held-p session)
+                      (romacs-agent--stop-holds-p session item))
             (romacs-agent--open session))
           (romacs-agent--dispatch session))
       (error

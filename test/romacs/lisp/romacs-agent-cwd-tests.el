@@ -392,7 +392,28 @@ stop STOP (a function of the session and what follows the stop), and
 (ert-deftest romacs-agent-cwd-relaunch-resumes-once ()
   "A detached run's stop ends its attachment, whose end would resume a
 stopped session with a message waiting, and the relaunch resumes it too:
-one resume, after what the relaunch runs first."
+one resume, after what the relaunch runs first.  Upstream's test stopped
+it as its user does; this fork holds its user's Stop (D68,
+`romacs-agent-cwd-relaunch-held-by-its-user-s-stop'), so here it sleeps
+\(`reaped'), which still resumes for its queue (romacs#313)."
+  (let ((before 0))
+    (romacs-agent-cwd-tests--relaunching
+        (lambda (session next)
+          (let ((connection (romacs-agent-connection session)))
+            (romacs-agent--set-stopped session 'reaped)
+            (delete-process connection)
+            (romacs-agent--sentinel connection "killed\n")
+            (funcall next)))
+      (romacs-agent--relaunch session (lambda () (cl-incf before)))
+      (should (= before 1))
+      (should (= launches 1))
+      ;; A later look of the relaunch's finds it resumed.
+      (romacs-agent--resume-when-gone session 0)
+      (should (= launches 1)))))
+
+(ert-deftest romacs-agent-cwd-relaunch-held-by-its-user-s-stop ()
+  "Stopped by its user as it relaunches, its message waiting: what the
+relaunch runs first is done, its hold let go, and nothing resumes it."
   (let ((before 0))
     (romacs-agent-cwd-tests--relaunching
         (lambda (session next)
@@ -403,10 +424,8 @@ one resume, after what the relaunch runs first."
             (funcall next)))
       (romacs-agent--relaunch session (lambda () (cl-incf before)))
       (should (= before 1))
-      (should (= launches 1))
-      ;; A later look of the relaunch's finds it resumed.
-      (romacs-agent--resume-when-gone session 0)
-      (should (= launches 1)))))
+      (should (= launches 0))
+      (should-not (plist-get (romacs-agent-driver-state session) :relaunching)))))
 
 ;;; The note across a restart
 

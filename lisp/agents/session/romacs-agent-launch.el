@@ -548,7 +548,7 @@ with the conversation it leaves, and its next message tells it
 it (a rollback's, a renewal's): stopped first when it runs.  BEFORE, when
 given, is called just before the resume."
   (if (not (process-live-p (romacs-agent-connection session)))
-      (progn (when before (funcall before)) (romacs-agent-resume session))
+      (progn (when before (funcall before)) (unless (romacs-agent--stop-holds-run-p session) (romacs-agent-resume session)))
     ;; Held from here: nothing more goes to the run it ends, attached still
     ;; while it stops (its exit, or the resume, starts the next run's state).
     (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :relaunching t))
@@ -583,6 +583,12 @@ Not once it was resumed meanwhile, nor cancelled: nothing runs then.  A
 settled one goes on, as a message to it does."
   (cond ((not (gethash session romacs-agent--relaunching)))
         ((romacs-agent-cancelled session) (remhash session romacs-agent--relaunching))
+        ;; Stopped by its user meanwhile, and nothing they wrote since: what the
+        ;; relaunch did is kept, its hold let go, and it stays stopped.
+        ((and (not (process-live-p (romacs-agent-connection session))) (romacs-agent--stop-holds-run-p session))
+         (remhash session romacs-agent--relaunching)
+         (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :relaunching nil))
+         (when before (funcall before)))
         ((not (process-live-p (romacs-agent-connection session)))
          (remhash session romacs-agent--relaunching)
          (when before (funcall before))
@@ -751,6 +757,35 @@ that no supervisor out of reach has it (`romacs-agent--out-of-reach')."
        (romacs-agent--attach session romacs-agent--launch-tries)))))
 
 (setq romacs-agent--resume-function #'romacs-agent-resume)
+
+(defun romacs-agent--stop-holds-run-p (session)
+  "Whether SESSION's run waits for its user: they stopped it
+\(`romacs-agent--stopped-by-user-p') and wrote it nothing since
+\(`romacs-agent--asked-to-go-on-p')."
+  (and (romacs-agent--stopped-by-user-p session) (not (romacs-agent--asked-to-go-on-p session))))
+
+(defun romacs-agent--resume-unless-held (session)
+  "Resume SESSION (`romacs-agent-resume') as `romacs-agent--resume-function'
+is asked to, unless its user stopped it (`romacs-agent--stopped-by-user-p'):
+then it stays stopped, what waits kept and shown in its queue, until its
+user resumes it or writes it a message (`romacs-agent--stop-holds-p'), or
+goes on once nothing holds it if they wrote to it since the Stop
+\(`romacs-agent--asked-to-go-on-p'); a selection that restarted it
+meanwhile is made, but no longer runs it.  Another, put to sleep
+\(`romacs-agent-reaped-p', romacs#313), not stopped or with a selection
+pending, goes on.  It replaces upstream's plain resume set just above,
+which stays as upstream wrote it."
+  (if (not (romacs-agent--stopped-by-user-p session))
+      (romacs-agent-resume session)
+    (when (romacs-agent-pending-selection session)
+      (setf (romacs-agent-pending-selection session) nil)
+      (romacs-agent--changed session))
+    (when (romacs-agent--asked-to-go-on-p session)
+      (remhash session romacs-agent--asked-to-go-on)
+      (romacs-agent-resume session))))
+
+;; What waits for a stopped session resumes it only as its user wishes.
+(setq romacs-agent--resume-function #'romacs-agent--resume-unless-held)
 
 (provide 'romacs-agent-launch)
 ;;; romacs-agent-launch.el ends here

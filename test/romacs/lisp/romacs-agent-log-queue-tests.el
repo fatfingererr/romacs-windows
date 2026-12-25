@@ -392,6 +392,12 @@
 ;; queue, that they go once it is resumed: as long as it holds, once
 ;; however many exits or replays say it.
 
+(defun romacs-agent-log-queue-tests--held-lines ()
+  "How many lines under the queue say its messages are held for a resume
+or a message."
+  (let ((text (buffer-substring-no-properties romacs-agent-log--end romacs-agent-log--input)))
+    (cl-count-if (lambda (line) (string-search "held until it is resumed or sent a message" line)) (split-string text "\n"))))
+
 (defun romacs-agent-log-queue-tests--resume-lines ()
   "How many lines under the queue say its messages wait for a resume."
   (let ((text (buffer-substring-no-properties romacs-agent-log--end romacs-agent-log--input)))
@@ -445,8 +451,11 @@
           (should (= (romacs-agent-log-queue-tests--resume-lines) 0)))
       (delete-directory (romacs-agent-dir session) t))))
 
-(ert-deftest romacs-agent-log-queue-a-stopped-session-promises-its-resume ()
-  ;; Stopped here, it resumes for them: no line says they wait.
+(ert-deftest romacs-agent-log-queue-a-stopped-session-says-its-queue-is-held ()
+  ;; Stopped by its user, what waits is held for them, and a line says so;
+  ;; put to sleep, it resumes for them (romacs#313): no line.  Upstream's
+  ;; `romacs-agent-log-queue-a-stopped-session-promises-its-resume' had any
+  ;; stop resume for its queue; this fork holds its user's Stop (D68).
   (let ((session (romacs-agent--make :id "c5c5c5c5-0000-4000-8000-000000000000" :harness 'claude
                                      :state 'idle :title "q" :dir (make-temp-file "q-" t))))
     (unwind-protect
@@ -455,7 +464,11 @@
           (romacs-agent--enqueue session (romacs-agent-item "kept" :kind 'next))
           (romacs-agent--raise session '(:type exit :status 0 :seq 3))
           (romacs-agent-log--separator)
-          (should (= (romacs-agent-log-queue-tests--resume-lines) 0)))
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 0))
+          (should (= (romacs-agent-log-queue-tests--held-lines) 1))
+          (romacs-agent--set-stopped session 'reaped)
+          (romacs-agent-log--separator t)
+          (should (= (romacs-agent-log-queue-tests--held-lines) 0)))
       (delete-directory (romacs-agent-dir session) t))))
 
 (ert-deftest romacs-agent-log-queue-the-resume-line-names-the-chat-s-own-key ()

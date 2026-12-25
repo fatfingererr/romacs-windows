@@ -140,6 +140,10 @@ period), `stopped' each session stopped and `asleep' each reaped to sleep;
     (should-not romacs-agent-tools--reaper)))
 
 (ert-deftest romacs-agent-reap-a-stopped-task-takes-its-messages-when-resumed ()
+  ;; Upstream resumed a stopped session for any message waiting once its
+  ;; harness had gone (romacs#313), and went on with a stopped parent for a
+  ;; wake.  This fork holds its user's Stop (D68): what its user writes
+  ;; resumes it; a wake waits in its queue.
   (romacs-agent-reap-tests--with
     (let ((written nil) (resumed nil) (continued nil)
           (process (make-process :name "romacs-reap-fixture" :command '("cat") :noquery t)))
@@ -151,23 +155,23 @@ period), `stopped' each session stopped and `asleep' each reaped to sleep;
             (romacs-agent--set-stopped review t)
             (setf (romacs-agent-connection review) process
                   (romacs-agent-driver-state review) '(:ready t))
-            (romacs-agent-send review "one more")
+            (romacs-agent-send review "one more" nil nil nil nil t)
             (should-not written)
             (should (= (romacs-agent-queue-length review) 1))
             (should-not resumed)
-            ;; Gone: what waits resumes it.
+            ;; Gone: its user's message resumes it.
             (process-put process 'romacs-agent review)
             (delete-process process)
             (romacs-agent--sentinel process "killed")
             (should (eq (romacs-agent-state review) 'ended))
             (should (equal resumed (list review)))
-            ;; Sent after it had gone: resumed at once.
+            ;; Written after it had gone: resumed at once.
             (setq resumed nil)
-            (romacs-agent-send review "and another")
+            (romacs-agent-send review "and another" nil nil nil nil t)
             (should (equal resumed (list review)))
-            ;; A wake for a stopped parent goes on with it first.
+            ;; A wake for a parent its user stopped waits.
             (romacs-agent-tools--deliver review "Delegated task x" #'ignore)
-            (should (equal continued (list review))))
+            (should-not continued))
         (when (process-live-p process) (delete-process process))))))
 
 (ert-deftest romacs-agent-reap-a-selection-restart-resumes-on-the-selection ()
