@@ -209,6 +209,7 @@ fn unlocked(cx: &mut Leaf<'_>, file: Value, result: std::io::Result<()>) -> Next
 }
 fn supersession(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let name = cx.file_name_path(saved[0])?;
+    let name = recorded_truename(cx, saved[0])?.unwrap_or(name);
     let state = match cx.visit_with_truename(&name) {
         Some(buffer) => Some(cx.fileio_modtime(buffer)?.0),
         None => None,
@@ -588,6 +589,26 @@ fn romacs_file_replace_if_unchanged(
     cx.string_bytes(expected_sha256)?;
     super::fileio::expanding(cx, file, replace_file_expanded, vec![temp, expected_sha256, lock])
 }}
+
+/// The record of the visit whose `buffer-file-truename` is FILE (buffer.c
+/// `get-truename-buffer`, which `lock_file` asks), as `visit_with_truename`
+/// compares it; None when no live visit has that truename. The first change
+/// passes that variable, which find-file abbreviates ("~/..."), while the
+/// record is the visited file's canonical name: compared by spelling alone,
+/// no change after another program's write was asked about (G4 F4).
+fn recorded_truename(cx: &mut Leaf<'_>, file: Value) -> Result<Option<std::path::PathBuf>, Fault> {
+    let field = cx.intern("buffer-file-truename");
+    let mut buffers = cx.lifecycle_list();
+    while let Some((buffer, rest)) = cx.pair(buffers) {
+        buffers = rest;
+        if !cx.lifecycle_live_p(buffer) { continue; }
+        let truename = cx.buffer_local_read(field, buffer)?;
+        let Ok(actual) = cx.string_view(truename) else { continue; };
+        if !cx.with_text(file, |name| (name.bytes, name.chars) == (&actual.bytes[..], actual.chars))? { continue; }
+        if let Some(record) = cx.visit_truename(buffer) { return Ok(host::file_path(record).ok()); }
+    }
+    Ok(None)
+}
 
 #[cfg(test)]
 mod tests {

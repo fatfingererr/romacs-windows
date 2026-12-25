@@ -80,6 +80,28 @@ fn disabled_locking_still_checks_supersession() {
     assert_eq!(eval(&mut vm, &format!("(progn (set-visited-file-modtime -1) (set-buffer-modified-p t) (let ((create-lockfiles nil)) (lock-buffer)) (equal fl-threat {q}))")), "t");
     assert!(std::fs::symlink_metadata(&lock).is_err());
 }
+/// G4 F4: a first change passes `buffer-file-truename` to `lock-file`, and
+/// find-file abbreviates it ("~/..."): the visit whose truename that is is
+/// found, as GNU's `get-truename-buffer` finds it, so a change after another
+/// program's write asks, with lock files on and off (filelock.c `lock_file`);
+/// before, only the visit's canonical name was matched, and nothing asked.
+#[test]
+fn a_change_after_another_write_asks_whatever_the_truename_s_spelling() {
+    let p = dir("spelling").join("target"); let q = quoted(&p); let lock = p.with_file_name(".#target");
+    let mut vm = Vm::new(); prepare(&mut vm, &lock);
+    assert_eq!(eval(&mut vm, &format!("(write-region \"\" nil {q} nil t)")), "nil");
+    eval(&mut vm, "(defvar fl-threat nil) (defun userlock--ask-user-about-supersession-threat (f) (setq fl-threat f)) \
+                   (setq buffer-file-truename \"~/abbreviated/target\")");
+    for locks in ["nil", "t"] {
+        let source = format!("(let ((create-lockfiles {locks})) (setq fl-threat nil) (set-visited-file-modtime -1) \
+            (set-buffer-modified-p t) (lock-file buffer-file-truename) (unlock-file buffer-file-truename) fl-threat)");
+        assert_eq!(eval(&mut vm, &source), "\"~/abbreviated/target\"", "create-lockfiles {locks}");
+    }
+    // Unchanged since the visit: no question.
+    assert_eq!(eval(&mut vm, "(let ((create-lockfiles nil)) (setq fl-threat nil) (set-visited-file-modtime) \
+        (lock-file buffer-file-truename) fl-threat)"), "nil");
+    assert!(std::fs::symlink_metadata(&lock).is_err());
+}
 #[test]
 fn nil_lockname_and_unlock_error_callback() {
     let p = dir("unlock-error").join("target"); let q = quoted(&p); let lock = p.with_file_name(".#target");
