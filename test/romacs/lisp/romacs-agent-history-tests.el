@@ -39,6 +39,39 @@
                    '((:type delta :text "Hello" :parent nil :message "m")
                      (:type message-end :message "m" :parent nil))))))
 
+(ert-deftest romacs-agent-history-claude-keeps-a-message-taken-into-a-turn ()
+  ;; The second PC's case (R6's G4, the DQMINE message): the user wrote while a turn ran; Claude Code took
+  ;; the message into that turn and recorded it as a `queued_command' attachment (beside its queue's own
+  ;; lines), not as a user line.  Read again after a restart, the chat shows it where the transcript has
+  ;; it, inside that turn, with the id Romacs sent it under, once; its answer after it.  No other
+  ;; attachment or queue line is drawn.
+  (let* ((lines (list (romacs-mcp--object "type" "user" "uuid" "u1" "timestamp" "2026-12-26T07:00:00Z"
+                                          "message" (romacs-mcp--object "role" "user" "content" "Write the file."))
+                      (romacs-mcp--object "type" "queue-operation" "operation" "enqueue"
+                                          "content" "Reply with just the word DQMINE.")
+                      (romacs-mcp--object "type" "queue-operation" "operation" "remove" "reason" "absorbed_mid_turn"
+                                          "content" "Reply with just the word DQMINE." "commandUuid" "b992")
+                      (romacs-mcp--object "type" "attachment" "uuid" "a1" "isSidechain" :false
+                                          "attachment" (romacs-mcp--object "type" "queued_command" "commandMode" "prompt"
+                                                                           "prompt" "Reply with just the word DQMINE."
+                                                                           "source_uuid" "b992"))
+                      (romacs-mcp--object "type" "attachment" "uuid" "a2"
+                                          "attachment" (romacs-mcp--object "type" "file" "content" "elsewhere"))
+                      (romacs-mcp--object "type" "assistant" "uuid" "m2" "timestamp" "2026-12-26T07:00:09Z"
+                                          "message" (romacs-mcp--object "id" "m2" "content"
+                                                                        (vector (romacs-mcp--object "type" "text" "text" "DQMINE"))))))
+         (kept (cl-remove-if-not #'romacs-agent-claude-history--keep lines))
+         (events (romacs-agent-claude-history--events kept))
+         (inputs (cl-remove-if-not (lambda (e) (eq (plist-get e :type) 'input)) events)))
+    (should (equal (mapcar (lambda (l) (gethash "uuid" l)) kept) '("u1" "a1" "m2")))
+    (should (equal (mapcar (lambda (e) (plist-get e :text)) inputs) '("Write the file." "Reply with just the word DQMINE.")))
+    (should (equal (plist-get (cadr inputs) :uuid) "b992"))
+    ;; Inside the one turn: no end drawn before the message, the answer after it.
+    (let ((after (cdr (memq (cadr inputs) events))))
+      (should-not (cl-find 'done (cl-subseq events 0 (cl-position (cadr inputs) events)) :key (lambda (e) (plist-get e :type))))
+      (should (cl-find "DQMINE" after :key (lambda (e) (plist-get e :text)) :test #'equal)))
+    (should (= (cl-count 'done events :key (lambda (e) (plist-get e :type))) 1))))
+
 (ert-deftest romacs-agent-history-codex-replays-only-public-summaries-once ()
   (let* ((line (concat "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\","
                        "\"content\":[{\"text\":\"private\"}],\"encrypted_content\":\"opaque\","

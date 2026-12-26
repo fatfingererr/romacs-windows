@@ -57,7 +57,15 @@ struct Raw {
     is_meta: Option<bool>,
     is_compact_summary: Option<bool>,
     message: Option<RawMessage>,
+    /// An attachment line's `attachment`, read only as far as its kind:
+    /// whatever else it holds, of whatever shape, leaves the line whole.
+    attachment: Option<Value>,
 }
+
+/// The kind of attachment that holds a message of the user's the harness
+/// took into a turn under way (`queued_command`: what a user wrote while it
+/// worked, absorbed mid-turn).  The chat shows it as the user's message.
+const ABSORBED: &str = "queued_command";
 
 #[derive(Deserialize)]
 struct RawMessage {
@@ -164,8 +172,12 @@ impl Record {
     /// JSON object.
     pub fn parse(bytes: &[u8]) -> Option<Record> {
         let raw: Raw = serde_json::from_slice(bytes).ok()?;
+        let absorbed = raw.attachment.as_ref().and_then(|a| a.get("type")).and_then(Value::as_str) == Some(ABSORBED);
         let kind = match (raw.kind.as_deref(), raw.subtype.as_deref()) {
             (Some("user"), _) => Kind::User,
+            // A message the user wrote while a turn ran, taken into it: shown,
+            // never a turn's start (`prompt' stays false below).
+            (Some("attachment"), _) if absorbed => Kind::User,
             (Some("assistant"), _) => Kind::Assistant,
             (Some("progress"), _) => Kind::Progress,
             (Some("system"), Some("compact_boundary")) => Kind::Boundary,
@@ -185,6 +197,7 @@ impl Record {
         let sidechain = raw.is_sidechain.unwrap_or(false);
         let meta = raw.is_meta.unwrap_or(false);
         let prompt = kind == Kind::User
+            && !absorbed
             && !sidechain
             && !meta
             && !raw.is_compact_summary.unwrap_or(false)
@@ -299,9 +312,20 @@ pub(crate) fn sniff_shown(head: &[u8]) -> bool {
     };
     match (kind.as_deref(), cut.as_deref()) {
         (Some(kind), _) => matches!(kind, "user" | "assistant"),
-        (None, Some("attachment")) => false,
+        // An attachment is shown only when it is a message the user wrote
+        // while a turn ran (`ABSORBED`), its kind the first its object says.
+        (None, Some("attachment")) => absorbed_head(head),
         _ => true,
     }
+}
+
+/// Whether HEAD's `attachment` object begins with its kind, `ABSORBED`.
+fn absorbed_head(head: &[u8]) -> bool {
+    let key = br#""attachment":{"type":""#;
+    head.windows(key.len()).position(|w| w == key).is_some_and(|at| {
+        let rest = &head[at + key.len()..];
+        rest.starts_with(ABSORBED.as_bytes()) && rest.get(ABSORBED.len()) == Some(&b'"')
+    })
 }
 
 /// A value as far as a sniff needs it.
@@ -489,11 +513,35 @@ mod tests {
     }
 
     #[test]
+    fn a_message_taken_into_a_turn_is_shown_and_begins_none() {
+        // As Claude Code wrote it on the second PC (R6's G4): the user's
+        // message absorbed mid-turn, an attachment; other attachments are not.
+        let line = json!({"parentUuid": "p", "isSidechain": false, "type": "attachment", "uuid": "a",
+            "attachment": {"type": "queued_command", "prompt": "Reply with just the word DQMINE.",
+                           "source_uuid": "s", "commandMode": "prompt"}});
+        let record = Record::parse(line.to_string().as_bytes()).unwrap();
+        assert!(record.shown());
+        assert_eq!(record.kind, Kind::User);
+        assert!(!record.prompt);
+        let file = json!({"type": "attachment", "attachment": {"type": "file", "content": "x"}});
+        assert!(!Record::parse(file.to_string().as_bytes()).unwrap().shown());
+        let queue = json!({"type": "queue-operation", "operation": "enqueue", "content": "x"});
+        assert!(!Record::parse(queue.to_string().as_bytes()).unwrap().shown());
+        // An attachment of any other shape is a whole line, not shown.
+        for odd in [json!("text"), json!({"type": 7}), json!([1]), json!(null)] {
+            let line = json!({"type": "attachment", "uuid": "o", "attachment": odd});
+            assert!(!Record::parse(line.to_string().as_bytes()).unwrap().shown());
+        }
+    }
+
+    #[test]
     fn a_sniff_reads_what_the_head_tells() {
         let cut = |text: &str| sniff_shown(&text.as_bytes()[..text.len() - 8]);
         assert!(cut(r#"{"parentUuid":"p","isSidechain":false,"promptId":"x","type":"user","message":{"content":"xxxxxxxxxxxx"}}"#));
         assert!(cut(r#"{"parentUuid":"p","isSidechain":false,"message":{"content":[{"type":"text","text":"xxxxxxxxxxxxx"}]}}"#));
         assert!(!cut(r#"{"parentUuid":"p","isSidechain":false,"attachment":{"type":"file","content":"xxxxxxxxxxxx"}}"#));
+        assert!(cut(r#"{"parentUuid":"p","isSidechain":false,"attachment":{"type":"queued_command","prompt":"xxxxxxxxxxxxx"}}"#));
+        assert!(!cut(r#"{"parentUuid":"p","isSidechain":false,"attachment":{"type":"queued_commands","prompt":"xxxxxxxxxxxx"}}"#));
         assert!(!cut(r#"{"parentUuid":"p","isSidechain":true,"message":{"content":"xxxxxxxxxxxxxxxxxxxxxxx"}}"#));
         assert!(!cut(r#"{"type":"user","isMeta":true,"message":{"content":"xxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}"#));
         assert!(!cut(r#"{"type":"progress","data":{"type":"hook_progress","output":"xxxxxxxxxxxxxxxxx"}}"#));

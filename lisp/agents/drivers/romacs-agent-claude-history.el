@@ -14,13 +14,44 @@
 (require 'romacs-agent-claude-messages)
 
 (defun romacs-agent-claude-history--keep (object)
-  "Whether Claude Code's transcript line OBJECT is a message's."
-  (member (gethash "type" object) '("user" "message" "assistant")))
+  "Whether Claude Code's transcript line OBJECT is a message's, a message
+of the user's it took into a turn under way included
+\(`romacs-agent-claude-history--absorbed')."
+  (or (member (gethash "type" object) '("user" "message" "assistant"))
+      (and (romacs-agent-claude-history--absorbed object) t)))
+
+(defun romacs-agent-claude-history--absorbed (line)
+  "The text and id, (TEXT . UUID), of the user's message Claude Code's
+transcript LINE says it took into a turn under way: a `queued_command'
+attachment, what the user wrote while it worked, as it recorded it (its
+`prompt', its `source_uuid' the id Romacs sent it with); else nil.  Shown
+where the transcript has it, inside that turn (this fork's: upstream's
+reader skips every attachment, so such a message vanished after a restart)."
+  (when-let* (((equal (gethash "type" line) "attachment"))
+              (attachment (gethash "attachment" line)) ((hash-table-p attachment))
+              ((equal (gethash "type" attachment) "queued_command"))
+              ((member (gethash "commandMode" attachment) '(nil "prompt")))
+              (prompt (gethash "prompt" attachment))
+              (text (if (stringp prompt) prompt (and (vectorp prompt) (romacs-agent--text-of prompt))))
+              ((not (string-blank-p text))))
+    (cons text (romacs-agent--value (gethash "source_uuid" attachment)))))
 
 (defun romacs-agent-claude-history--find (dir id)
   "Claude Code's transcript of session ID under DIR, in whichever
 project it was run, or nil."
   (car (file-expand-wildcards (expand-file-name (format "projects/*/%s.jsonl" id) dir))))
+
+(defun romacs-agent-claude-history--absorbed-events (line)
+  "The events of transcript LINE when it holds a message of the user's
+Claude Code took into a turn under way
+\(`romacs-agent-claude-history--absorbed'): the user's input, or another
+session's arrival, with the id Romacs sent it under, drawn there, the
+turn going on; else none."
+  (when-let* ((absorbed (romacs-agent-claude-history--absorbed line)))
+    (let ((extra (and (stringp (cdr absorbed)) (list :uuid (cdr absorbed)))))
+      (if-let* ((incoming (romacs-agent--claude-incoming (car absorbed))))
+          (mapcar (lambda (note) (append (list :type 'arrival) note extra)) incoming)
+        (list (append (list :type 'input :text (car absorbed)) extra))))))
 
 (defun romacs-agent-claude-history--turn-start (content mode &optional uuid)
   "Events beginning a turn from CONTENT in MODE, tagged with UUID, or nil."
@@ -68,6 +99,7 @@ turn ends at their end, :provisional: the transcript may go on."
                        ((vectorp content)
                         (dolist (event (romacs-agent--claude-user-events line (romacs-agent--value (gethash "parent_tool_use_id" line)) nil))
                           (when (eq (plist-get event :type) 'tool) (emit event at)))))))
+              ("attachment" (dolist (event (romacs-agent-claude-history--absorbed-events line)) (emit event at)))
               ("assistant"
                (let* ((message (gethash "message" line))
                       (name (gethash "model" message))
