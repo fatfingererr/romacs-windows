@@ -337,6 +337,112 @@ every session one a supervisor ran (`romacs-agent--recorded-p')."
       (romacs-agent--opened session)
       (should (= opened 2)))))
 
+(ert-deftest romacs-agent-child-a-cut-turn-is-taken-up-only-when-asked ()
+  ;; A resume retries nothing, whatever ended the last run (its user's Stop, a sleep, an end of its own): the
+  ;; harness's switch that takes up a turn its run cut short (Claude Code's :resume-environment) goes only with the
+  ;; resume its user asked to take it up, once, after saying yes, and a run launched without it says in its note that
+  ;; it leaves any cut turn.  A harness without one, a turn that ended, a session running or starting, a no: refused.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended
+                                                     :input-seq 5 :completed-seq 3))
+        (switch '("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1")) (taken nil)
+        (note (json-serialize (romacs-mcp--object "type" "run"))))
+    (cl-letf (((symbol-function 'romacs-agent--harness-get)
+               (lambda (_ key) (and (eq key :resume-environment) switch)))
+              ((symbol-function 'romacs-agent--check-resume) #'ignore)
+              ((symbol-function 'romacs-agent--rehome) #'ignore)
+              ((symbol-function 'romacs-agent--refork) #'ignore)
+              ((symbol-function 'romacs-agent--changed) #'ignore)
+              ((symbol-function 'romacs-agent--driver-anew) #'ignore)
+              ((symbol-function 'romacs-agent--read-on-from-seen) #'ignore)
+              ((symbol-function 'romacs-agent--attach) #'ignore)
+              ((symbol-function 'romacs-agent--argv) #'ignore)
+              ((symbol-function 'romacs-agent--conversation-p) #'ignore)
+              ((symbol-function 'romacs-agent--launch-attempt) (lambda (_ launch) (funcall launch)))
+              ((symbol-function 'romacs-agent--launch)
+               (lambda (&rest _)
+                 ;; What the harness is given, and what its run note says, from the same environment.
+                 (push (list (and (member (car switch) process-environment) t)
+                             (and (string-search "\"cut\":\"left\"" (romacs-agent--run-note-leaving session note)) t))
+                       taken))))
+      (dolist (how '(user reaped nil))
+        (romacs-agent-child-tests--mark session how)
+        (setf (romacs-agent-state session) 'ended)
+        (romacs-agent-resume session))
+      ;; No switch, and its run leaves the cut turn.
+      (should (equal taken '((nil t) (nil t) (nil t))))
+      ;; While it starts (the resume above left it so), nothing is taken up.
+      (should (eq (romacs-agent-state session) 'starting))
+      (should-error (romacs-agent--continue-turn session) :type 'user-error)
+      (setf (romacs-agent-state session) 'ended)
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) nil)))
+        (should-error (romacs-agent--continue-turn session) :type 'user-error))
+      ;; It moved on while its user read the question (another editor resumed it): nothing taken up.
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (setf (romacs-agent-state session) 'running) t)))
+        (should-error (romacs-agent--continue-turn session) :type 'user-error))
+      (setf (romacs-agent-state session) 'ended)
+      (should (= (length taken) 3))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+        (romacs-agent--continue-turn session))
+      ;; Asked: the switch, and its run takes the turn up.
+      (should (equal (car taken) '(t nil)))
+      (setf (romacs-agent-state session) 'ended)
+      (romacs-agent-resume session)
+      (should (equal (car taken) '(nil t)))
+      (setf (romacs-agent-state session) 'ended)
+      (let ((kept switch))
+        (setq switch nil)
+        (should-error (romacs-agent--continue-turn session) :type 'user-error)
+        (setq switch kept))
+      (setf (romacs-agent-completed-seq session) 5)
+      (should-error (romacs-agent--continue-turn session) :type 'user-error)
+      (should (= (length taken) 5)))))
+
+(ert-deftest romacs-agent-child-a-left-cut-turn-ends-where-the-run-starts ()
+  ;; A run launched without the switch says in its note that it leaves any cut turn, and a replay ends such a turn
+  ;; there only when the records before the note, as applied, leave one: a turn another editor or an unread supervisor
+  ;; finished is not ended twice (review 3's H1), and nothing waits for a turn no harness takes up (review 2's).  The
+  ;; take-up line shows only while such a turn waits and the session neither runs nor starts.
+  (let ((session (romacs-agent-child-tests--session :options '(:supervision child) :state 'ended
+                                                     :input-seq 5 :completed-seq 3))
+        (switch '("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1"))
+        (note (json-serialize (romacs-mcp--object "type" "run" "harness" "claude" "approval" "ask"))))
+    (cl-letf (((symbol-function 'romacs-agent--harness-get)
+               (lambda (_ key) (and (eq key :resume-environment) switch))))
+      (let ((left (json-parse-string (romacs-agent--run-note-leaving session note))))
+        (should (equal (gethash "cut" left) "left"))
+        (let ((process-environment (append switch process-environment)))
+          (should (equal (romacs-agent--run-note-leaving session note) note)))
+        (should (string-match-p "cut short" (romacs-agent-log-queue--cut-line session)))
+        (setf (romacs-agent-state session) 'starting)
+        (should (equal (romacs-agent-log-queue--cut-line session) ""))
+        (setf (romacs-agent-state session) 'ended)
+        ;; Running elsewhere (another editor's child, or its own supervisor still there): not offered (review 4).
+        (cl-letf (((symbol-function 'romacs-agent--elsewhere-p) (lambda (_) t)))
+          (should (equal (romacs-agent-log-queue--cut-line session) ""))
+          (should-error (romacs-agent--continue-turn session) :type 'user-error))
+        (cl-letf (((symbol-function 'romacs-agent--harness-unseen-p) (lambda (_) t)))
+          (should (equal (romacs-agent-log-queue--cut-line session) "")))
+        ;; No session to read: the run alone.
+        (should (equal (mapcar (lambda (e) (plist-get e :type)) (romacs-agent--record-note-events left)) '(run)))
+        ;; Its records leave a cut turn: the run, then that turn's end.
+        (let ((events (romacs-agent--record-note-events left session)))
+          (should (equal (mapcar (lambda (e) (plist-get e :type)) events) '(run done)))
+          (should (plist-get (cadr events) :interrupted))
+          (dolist (event events) (romacs-agent--apply-event session (append event (list :seq 9)))))
+        (should-not (romacs-agent--turn-cut-p session))
+        (should-not (romacs-agent-interrupted session))
+        (should (equal (romacs-agent-log-queue--cut-line session) ""))
+        ;; The same note met again, the turn ended (by its own end, or that one): no second end.
+        (should (equal (mapcar (lambda (e) (plist-get e :type)) (romacs-agent--record-note-events left session)) '(run)))
+        ;; This editor sees no cut turn, yet a run without the switch still says it leaves any: the records it has not
+        ;; read (another editor's run, a supervisor it lost) may have cut one, and the replay decides.
+        (should (equal (gethash "cut" (json-parse-string (romacs-agent--run-note-leaving session note))) "left"))
+        ;; A harness with no switch: its notes say nothing of a cut turn.
+        (let ((kept switch))
+          (setq switch nil)
+          (should (equal (romacs-agent--run-note-leaving session note) note))
+          (setq switch kept))))))
+
 (ert-deftest romacs-agent-child-refusal-says-where-it-runs ()
   ;; Two editors: a child session another editor's supervisor still runs
   ;; is refused here with where it runs, not as one that ended.

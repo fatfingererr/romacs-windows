@@ -159,6 +159,36 @@ string.  Said as long as it holds, whatever exits or replays said it."
                         "\n")
                 'romacs-agent-log-queue-label t)))
 
+(defun romacs-agent--cut-turn-waits-p (session)
+  "Whether SESSION, its harness one that could take up a turn its last run
+cut short (`:resume-environment'), runs nowhere (not here, not starting,
+no supervisor of its own still there, not another editor's) and has such
+a turn (`romacs-agent--turn-cut-p'): what the chat's line, the menu and
+`romacs-agent-chat-continue-turn' offer to take up."
+  (and (romacs-agent--harness-get session :resume-environment)
+       (not (process-live-p (romacs-agent-connection session)))
+       (not (memq (romacs-agent-state session) '(starting running waiting-approval)))
+       (not (romacs-agent--harness-unseen-p session))
+       (not (romacs-agent--elsewhere-p session))
+       (romacs-agent--turn-cut-p session)))
+
+(defun romacs-agent-log-queue--cut-line (session)
+  "The line saying that SESSION, loaded, not running nor starting, has a
+turn its last run cut short that its harness can take up
+\(`romacs-agent--cut-turn-waits-p'), and the command that resumes it
+taking that turn up; else the empty string.  A resume or a message goes
+on without it."
+  (if (not (and session (romacs-agent--cut-turn-waits-p session)))
+      ""
+    (propertize (concat "  " (propertize (concat (romacs-agent-glyph 'ended)
+                                                 " its last turn was cut short: a resume or a message goes on without it")
+                                         'face 'romacs-agent-log-queued-resume)
+                        (propertize " · " 'face 'romacs-agent-log-queued)
+                        (romacs-key-hint "\\[romacs-agent-chat-continue-turn]" 'help-key-binding)
+                        (propertize " resumes it taking that turn up" 'face 'romacs-agent-log-queued)
+                        "\n")
+                'romacs-agent-log-queue-label t)))
+
 (defvar-local romacs-agent-log-queue--drawn nil
   "The messages the rows were last drawn for, by identity.")
 
@@ -172,7 +202,9 @@ anew when the messages are others, even ones that read the same."
       (setq romacs-agent-log--rows nil romacs-agent-log-queue--drawn (copy-sequence items)))
     (concat (romacs-agent-log-queue-rows items romacs-agent-log-row-width romacs-agent-log-queue--editing)
             (romacs-agent-log-queue--resume-line
-             (and items (romacs-agent-loaded (romacs-agent-id romacs-agent-log--session)))))))
+             (and items (romacs-agent-loaded (romacs-agent-id romacs-agent-log--session))))
+            (romacs-agent-log-queue--cut-line
+             (and romacs-agent-log--session (romacs-agent-loaded (romacs-agent-id romacs-agent-log--session)))))))
 
 (setq romacs-agent-log-separator-rows-function #'romacs-agent-log-queue--shown)
 

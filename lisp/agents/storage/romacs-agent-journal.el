@@ -178,7 +178,7 @@ THEN, when given, is called once written."
           ((stringp out) (list (list :type 'unknown :raw out)))
           ((not (eq input :absent)) (romacs-agent--record-input-events session input))
           ((not (eq exit :absent)) (list (list :type 'exit :status exit)))
-          ((hash-table-p note) (romacs-agent--record-note-events note)))))
+          ((hash-table-p note) (romacs-agent--record-note-events note session)))))
 
 (defun romacs-agent--apply-record-state (session state parent)
   "Apply decoded STATE to SESSION, from the tool PARENT when streaming."

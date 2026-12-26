@@ -159,7 +159,7 @@ next message goes."
       ('armed (when (romacs-agent--harness-free-p session) (romacs-agent--apply-switch session)))
       ('restarting (romacs-agent--restarted session))
       ;; Attached to the new harness: what waited goes, after a cut turn
-      ;; it takes up, if any.
+      ;; taken up or ended (`romacs-agent--run-note-leaving'), if any.
       ('resuming (setf (romacs-agent-pending-selection session) nil)
                  (romacs-agent--changed session)
                  (romacs-agent--dispatch session)))))

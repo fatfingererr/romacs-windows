@@ -140,6 +140,43 @@ tasks are still at work: their results wait for it."
 
 (defun romacs-agent-chat-resume () "Resume the session." (interactive nil romacs-agent-log-mode) (romacs-agent-resume (romacs-agent-menu--session)))
 
+(defun romacs-agent-menu--cut-turn-p ()
+  "Whether this chat's session, running nowhere, has a turn its last run
+cut short that its harness can take up (`romacs-agent--cut-turn-waits-p')."
+  (when-let* ((session romacs-agent-log--session))
+    (romacs-agent--cut-turn-waits-p session)))
+
+(defun romacs-agent--continue-turn (session)
+  "Resume SESSION with its harness taking up the turn its last run cut
+short, once its user has read what that may do and said yes.  Refused for
+a harness that cannot (none of `:resume-environment'), a session running
+or starting (`romacs-agent--cut-turn-waits-p'), or one whose last turn ended."
+  (unless (romacs-agent--harness-get session :resume-environment)
+    (user-error "%s cannot take up a turn: write to the session to go on"
+                (or (romacs-agent--harness-get session :display) (romacs-agent-provider session))))
+  (unless (romacs-agent--turn-cut-p session)
+    (user-error "The last turn of session %s ended: there is nothing to take up" (romacs-agent-title session)))
+  (unless (romacs-agent--cut-turn-waits-p session)
+    (user-error "Session %s runs or starts: its cut turn can be taken up only while it is stopped"
+                (romacs-agent-title session)))
+  (unless (yes-or-no-p "Take up the turn its last run cut short?  The agent may run it again, from its start or \
+from where it was cut: tools it called may run again (files written, commands run, tasks delegated), \
+what they did may not be undone, and it uses model time again.  Take it up? ")
+    (user-error "Not taken up: resume the session or write to it to go on without it"))
+  ;; What it was while its user read the question.
+  (unless (romacs-agent--cut-turn-waits-p session)
+    (user-error "Session %s moved on while you were asked: nothing taken up" (romacs-agent-title session)))
+  (puthash session t romacs-agent--continue-turn)
+  (unwind-protect (romacs-agent-resume session)
+    (remhash session romacs-agent--continue-turn)))
+
+(defun romacs-agent-chat-continue-turn ()
+  "Resume the session with its harness taking up the turn its last run cut
+short, after saying what that may do and asking (`romacs-agent--continue-turn').
+A resume or a message goes on with the conversation without it."
+  (interactive nil romacs-agent-log-mode)
+  (romacs-agent--continue-turn (romacs-agent-menu--session)))
+
 (defun romacs-agent-menu--contact-p (summary)
   "Whether SUMMARY names an independent session to offer for first contact."
   (and summary (not (romacs-agent-summary-parent summary))
@@ -626,6 +663,7 @@ the session, the view."
   "f" ("Fork" romacs-agent-chat-fork)
   "F" ("Fresh conversation, briefed" romacs-agent-chat-renew)
   "r" ("Resume" romacs-agent-chat-resume :inapt-if #'romacs-agent-log--running-p)
+  "C" ("Resume, taking up the cut turn" romacs-agent-chat-continue-turn :if #'romacs-agent-menu--cut-turn-p)
   "x" ("Stop" romacs-agent-chat-stop)
   "s" ("Settle and close" romacs-agent-chat-settle)
   :group "View"

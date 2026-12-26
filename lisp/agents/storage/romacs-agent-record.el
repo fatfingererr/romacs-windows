@@ -9,6 +9,8 @@
 
 ;;; Code:
 
+(require 'romacs-agent-cut-turn)
+
 (declare-function romacs-agent--driver-sender-fields "romacs-agent-drivers" ())
 
 (defconst romacs-agent--legacy-sender-fields '((:claude-session . "claudeSession"))
@@ -200,8 +202,8 @@ a task it delegated is an agent's, its record's `user' of older builds too."
     ("rollback" (list :type 'rolled-back :to (gethash "to" note) :turns (gethash "turns" note)
                       :prompt (gethash "prompt" note) :files (eq (gethash "files" note) t)))))
 
-(defun romacs-agent--record-note-events (note)
-  "Translate the journal NOTE to events in order."
+(defun romacs-agent--record-note-events (note &optional session)
+  "Translate the journal NOTE to events in order, SESSION's when given."
   (pcase (gethash "type" note)
     ("plan"
      (let ((on (eq (gethash "on" note) t)))
@@ -213,6 +215,12 @@ a task it delegated is an agent's, its record's `user' of older builds too."
        (list (list :type 'plan-switch :on (equal mode "plan"))
              (list :type 'mode :permission-mode mode)
              (list :type 'status :text (format "mode: %s" (or label mode))))))
+    ((and "run" (guard (and session (equal (gethash "cut" note) "left") (romacs-agent--turn-cut-p session))))
+     ;; This fork's: a run that leaves a turn its last run cut short
+     ;; (`romacs-agent--run-note-leaving') ends it where it starts, when
+     ;; the records before it, as applied, leave one.
+     (list (romacs-agent--record-note-event note)
+           (list :type 'done :error t :interrupted t :reason "Cut short when its last run ended; not taken up")))
     (_
      (when-let* ((event (romacs-agent--record-note-event note)))
        (list event)))))

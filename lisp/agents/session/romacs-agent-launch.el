@@ -22,6 +22,7 @@
 (require 'romacs-agent-journal)
 (require 'romacs-agent-relay)
 (require 'romacs-agent-state)
+(require 'romacs-agent-cut-turn)
 (require 'romacs-agent-attach)
 (require 'romacs-agent-incoming)
 (require 'romacs-agent-ends)
@@ -379,7 +380,7 @@ harnesses, its journal otherwise, numbered on from its last seq
             (if (romacs-agent--detached-p session)
                 (list "--socket" (romacs-agent-host-socket session))
               (list "--stdio"))
-            (list "--note" (romacs-agent--run-note session))
+            (list "--note" (romacs-agent--run-note-leaving session (romacs-agent--run-note session)))
             (romacs-agent--seq-floor session)
             (and ring (cons "--ring" (and (stringp ring) (list "--log" ring))))
             (and input (list "--input" input))
@@ -743,7 +744,8 @@ that no supervisor out of reach has it (`romacs-agent--out-of-reach')."
         (romacs-agent-startup-pending session) nil)
   (romacs-agent--changed session)
   ;; A turn the harness's end cut short goes on (Claude Code's own switch).
-  (let ((environment (append (romacs-agent--harness-get session :resume-environment) process-environment)))
+  ;; Only when its user asked (`romacs-agent--resume-environment').
+  (let ((environment (append (romacs-agent--resume-environment session) process-environment)))
     ;; A launch that fails, is quit or never runs ends it failed
     ;; (`romacs-agent--launch-attempt').
     (puthash (romacs-agent-id session) t romacs-agent--resuming)
@@ -757,7 +759,7 @@ that no supervisor out of reach has it (`romacs-agent--out-of-reach')."
          ;; begun, under its own id: there is none to resume.
          (romacs-agent--launch session (romacs-agent--argv session (romacs-agent--conversation-p session))))
        ;; What waited goes once it is ready, after a turn its harness's end
-       ;; cut, which it takes up (`romacs-agent--may-write-p').
+       ;; cut, taken up or ended (`romacs-agent--run-note-leaving').
        (romacs-agent--attach session romacs-agent--launch-tries)))))
 
 (setq romacs-agent--resume-function #'romacs-agent-resume)

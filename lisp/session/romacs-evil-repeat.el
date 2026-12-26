@@ -26,7 +26,7 @@
     ;; The session
     romacs-agent-chat-rollback romacs-agent-chat-stop romacs-agent-chat-settle
     romacs-agent-chat-new romacs-agent-chat-fork romacs-agent-chat-renew
-    romacs-agent-chat-resume romacs-agent-chat-handoff romacs-agent-chat-next-account
+    romacs-agent-chat-resume romacs-agent-chat-continue-turn romacs-agent-chat-handoff romacs-agent-chat-next-account
     romacs-agent-chat-cancel-resume romacs-agent-chat-permission-mode romacs-agent-chat-plan
     romacs-agent-chat-effort romacs-agent-chat-model romacs-agent-chat-switch
     romacs-agent-composer-switch)
