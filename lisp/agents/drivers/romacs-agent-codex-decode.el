@@ -164,6 +164,24 @@ own empty question as a tool approval under allow.  It gets no content."
           (or (romacs-agent--value (gethash "tool_params" meta)) (romacs-mcp--object))
           (format "%s — %s" server message))))
 
+(defun romacs-agent--codex-session-offered-p (method params)
+  "Whether Codex offers to answer its request METHOD of PARAMS for the
+rest of the session: a tool form whose `persist' names \"session\", a
+command or file change whose `availableDecisions' names
+\"acceptForSession\", a permissions request (its own scope).  What Codex
+does not list, the list missing or malformed, is not offered: a session
+answer to it is neither shown nor sent (this fork's; upstream reads
+`persist' only, and only when answering)."
+  (and (hash-table-p params)
+       (pcase method
+         ("mcpServer/elicitation/request"
+          (let* ((meta (gethash "_meta" params)) (offer (and (hash-table-p meta) (gethash "persist" meta))))
+            (or (equal offer "session") (and (vectorp offer) (seq-contains-p offer "session" #'equal)))))
+         ((or "item/commandExecution/requestApproval" "item/fileChange/requestApproval")
+          (let ((offer (gethash "availableDecisions" params)))
+            (and (vectorp offer) (seq-contains-p offer "acceptForSession" #'equal))))
+         ("item/permissions/requestApproval" t))))
+
 (defun romacs-agent--codex-request-event (id request)
   "Describe Codex REQUEST with handle ID, or nil if unsupported."
   (pcase-let* ((`(,_ ,method ,params) request)
@@ -182,7 +200,8 @@ own empty question as a tool approval under allow.  It gets no content."
     (when tool
       (list :type 'approval :request-id id :tool tool :input input
             :questions (and user (romacs-agent--codex-questions params))
-            :user user :description (or description (romacs-agent--value (gethash "reason" params)))))))
+            :user user :description (or description (romacs-agent--value (gethash "reason" params)))
+            :once-only (and (not user) (not (romacs-agent--codex-session-offered-p method params)))))))
 
 (defun romacs-agent--codex-questions (params)
   "`item/tool/requestUserInput''s PARAMS as an `approval' event's

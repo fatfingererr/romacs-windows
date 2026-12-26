@@ -361,33 +361,19 @@ the session.  Questions open their answering layer."
       (romacs-agent-log-proceed)
     (romacs-agent-log--allow-ask always)))
 
-(defun romacs-agent-log--editor-tool (id)
-  "The tool request ID of this chat asks for, when it is one of this
-editor's own (`romacs-mcp-tools', as harnesses name them, mcp__romacs__
-or romacs: first) not marked read-only, or named so and not known here:
-one that can change this editor, what Romacs asks included.  Its name,
-else nil."
-  (when-let* ((request (gethash id (romacs-agent-log--act #'romacs-agent-log-source-approvals)))
-              (tool (plist-get (romacs-agent-log--act #'romacs-agent-log-source-request-event id request) :tool))
-              ((stringp tool))
-              (name (string-remove-prefix "romacs:" (string-remove-prefix "mcp__romacs__" tool))))
-    ;; The whole registry is there once the agents' tools are.
-    (unless (or (equal name tool) (assoc name romacs-mcp-tools))
-      (require 'romacs-agent-tools))
-    (if-let* ((entry (assoc name romacs-mcp-tools)))
-        (let ((annotations (plist-get (cdr entry) :annotations)))
-          (unless (and (hash-table-p annotations) (eq (gethash "readOnlyHint" annotations) t))
-            name))
-      (unless (equal name tool) name))))
-
 (defun romacs-agent-log--allow-ask (always)
   "Allow the request at point, else the oldest pending; with ALWAYS, for
 the session, once its user says yes when the tool is one that can change
 this editor (`romacs-agent-log--editor-tool')."
   (let* ((id (romacs-agent-log--ask-here))
          (questions (get-text-property (point) 'romacs-agent-log-questions))
-         (tool (and always (not questions) (romacs-agent-log--editor-tool id))))
+         (once (and always (not questions) (romacs-agent-log--once-only-p id)))
+         (tool (and always (not questions) (not once) (romacs-agent-log--editor-tool id))))
     (cond (questions (romacs-agent-log--act #'romacs-agent-log-source-ask id questions))
+          ;; Its harness allows it once only: no rule for the session, asked of no one.
+          (once
+           (user-error (substitute-command-keys
+                        "Its harness allows this request once only: \\[romacs-agent-log-allow] allows it once")))
           ;; A plan is proceeded with, or not: no rule for the session.
           ((and always (get-text-property (point) 'romacs-agent-log-plan))
            (user-error (substitute-command-keys

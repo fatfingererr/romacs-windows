@@ -251,7 +251,18 @@ question by no answers."
                 ("item/tool/requestUserInput"
                  (romacs-mcp--object "answers" (romacs-agent--codex-answers
                                                 params (and (consp allow) (plist-get allow :answers)))))
-                (_ (romacs-mcp--object "decision" (cond (always "acceptForSession") (allow "accept") (t "decline"))))))))
+                (_ (when (and always (not (romacs-agent--codex-session-offered-p method params)))
+                     (user-error "Codex did not offer session approval for this request"))
+                   (romacs-mcp--object "decision" (cond (always "acceptForSession") (allow "accept") (t "decline"))))))))
+
+(defun romacs-agent--codex-answer-scope (session request-id allow)
+  "The scope SESSION's answer ALLOW to REQUEST-ID takes effect at in Codex:
+a permissions request's grant holds for its turn, or the rest of the
+session; a question's answers are once; other requests, nil (the default)."
+  (pcase (nth 1 (gethash request-id (romacs-agent-approvals session)))
+    ("item/permissions/requestApproval"
+     (and allow (if (and (consp allow) (plist-get allow :always)) "session" "turn")))
+    ("item/tool/requestUserInput" "once")))
 
 (defun romacs-agent--codex-select (session model effort)
   "Nothing to write: each turn names its model and effort.  Neither can be
@@ -432,6 +443,7 @@ thread: its rollout, wherever its day put it."
   :steerable (lambda (session) (plist-get (romacs-agent-driver-state session) :turn))
   :interrupt #'romacs-agent--codex-interrupt
   :respond #'romacs-agent--codex-respond
+  :answer-scope #'romacs-agent--codex-answer-scope
   :request-event #'romacs-agent--codex-request-event
   :decode #'romacs-agent--codex-decode
   :decode-context #'romacs-agent--codex-decode-context

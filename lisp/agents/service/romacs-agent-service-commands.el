@@ -493,6 +493,8 @@ ANSWERS to its questions.  A request is answered once
          (romacs-agent-service--fail -32602 "bad-params" "decision allow or deny"))
        (unless asked
          (romacs-agent-service--fail -32011 "request-gone" "That request is answered, settled or gone"))
+       (when (and (equal decision "allow") (equal scope "session") (romacs-agent--once-only-p session (car asked)))
+         (romacs-agent-service--fail -32602 "scope-not-offered" "Its harness allows this request once only: answer with scope once"))
        (condition-case err
            (progn
              (romacs-agent-respond

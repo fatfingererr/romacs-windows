@@ -439,9 +439,10 @@ journals what its harness writes."
         (should (equal (gethash "decision" (gethash "result" (last-written))) "decline"))
         (echo)
         (should (equal (plist-get (car events) :behavior) "deny"))
-        ;; Allowed for the rest of the session.
+        ;; Allowed for the rest of the session, where Codex offers it.
         (out "id" 4 "method" "item/commandExecution/requestApproval"
-             "params" (romacs-mcp--object "threadId" "th" "turnId" "t1" "itemId" "k" "command" "make"))
+             "params" (romacs-mcp--object "threadId" "th" "turnId" "t1" "itemId" "k" "command" "make"
+                                          "availableDecisions" ["accept" "acceptForSession" "cancel"]))
         (romacs-agent-respond session (romacs-agent-codex-tests--asked events) '(:always t))
         (should (equal (gethash "decision" (gethash "result" (last-written))) "acceptForSession"))
         (echo)

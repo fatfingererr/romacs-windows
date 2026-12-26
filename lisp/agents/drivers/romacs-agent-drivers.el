@@ -119,6 +119,9 @@ instances) is derived again when it changes.")
       asked, a plist allows with :answers ((QUESTION . ANSWER) ...) to
       the questions its `approval' event's :questions asked, or with
       :always for the rest of the session;
+  :answer-scope (SESSION REQUEST-ID ALLOW) optional: the scope an answer
+      takes effect at, as its note records it (\"once\", \"turn\",
+      \"session\"), or nil for the default (`romacs-agent--answer-scope');
   :request-event (ID REQUEST)   optional: recover the approval event
       shown for a pending REQUEST in a new view;
   :decode (DIRECTION OBJECT CONTEXT)   decode a journaled object in

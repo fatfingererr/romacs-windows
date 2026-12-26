@@ -404,6 +404,38 @@ its source says it, or nil."
   "Call FUNCTION, a source's generic, with the chat's source, its session and ARGS."
   (apply function romacs-agent-log--source romacs-agent-log--session args))
 
+(defun romacs-agent-log--editor-tool (id)
+  "The tool request ID of this chat asks for, when it is one of this
+editor's own (`romacs-mcp-tools', as harnesses name them, mcp__romacs__
+or romacs: first) not marked read-only, or named so and not known here:
+one that can change this editor, what Romacs asks included.  Its name,
+else nil."
+  (when-let* ((request (gethash id (romacs-agent-log--act #'romacs-agent-log-source-approvals)))
+              (tool (plist-get (romacs-agent-log--act #'romacs-agent-log-source-request-event id request) :tool))
+              ((stringp tool))
+              (name (string-remove-prefix "romacs:" (string-remove-prefix "mcp__romacs__" tool))))
+    ;; The whole registry is there once the agents' tools are.
+    (unless (or (equal name tool) (assoc name romacs-mcp-tools))
+      (require 'romacs-agent-tools))
+    (if-let* ((entry (assoc name romacs-mcp-tools)))
+        (let ((annotations (plist-get (cdr entry) :annotations)))
+          (unless (and (hash-table-p annotations) (eq (gethash "readOnlyHint" annotations) t))
+            name))
+      (unless (equal name tool) name))))
+
+(defun romacs-agent-log--once-only-p (&optional id)
+  "Whether request ID here (else the one point is on, else the oldest
+still waiting, `romacs-agent-log--pending') is one its harness allows once
+only (`:once-only'): it takes no answer for the session.  Point does not
+move."
+  (let ((ask (if id
+                 (seq-find (lambda (a) (equal (romacs-agent-log-ask-id a) id)) romacs-agent-log--asks)
+               (or (seq-find (lambda (a) (and (<= (romacs-agent-log-ask-start a) (point))
+                                              (< (point) (romacs-agent-log-ask-end a))))
+                             romacs-agent-log--asks)
+                   (car (romacs-agent-log--pending))))))
+    (and ask (get-text-property (romacs-agent-log-ask-start ask) 'romacs-agent-log-once-only) t)))
+
 (defun romacs-agent-log--pending ()
   "The approvals this chat shows that the live session still waits on,
 the oldest first, `romacs-agent-log-ask's."

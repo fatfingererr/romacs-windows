@@ -1199,6 +1199,30 @@ decoration, left out of the entry's copy; none trails its message."
     (should-not romacs-agent-log--asks)
     (should-not romacs-agent-log--ended-asks)))
 
+(ert-deftest romacs-agent-log-a-once-only-ask-takes-no-session-answer ()
+  ;; This fork's (D72, Gate C): an ask its harness allows once only offers no answer for the session anywhere in the
+  ;; chat (its keys row, the menu, the command): the command refuses before anything is asked or sent.
+  (romacs-agent-log-tests--with
+    (dolist (id '("o" "s")) (puthash id t (romacs-agent-approvals session)))
+    (draw :type 'approval :request-id "s" :tool "Bash")
+    (draw :type 'approval :request-id "o" :tool "Bash" :once-only t)
+    (should (romacs-agent-log--once-only-p "o"))
+    (should-not (romacs-agent-log--once-only-p "s"))
+    (let ((sent nil))
+      (goto-char (romacs-agent-log-ask-start (seq-find (lambda (a) (equal (romacs-agent-log-ask-id a) "o"))
+                                                       romacs-agent-log--asks)))
+      (should-not (romacs-agent-menu--session-answer-p))
+      (cl-letf (((symbol-function 'romacs-agent-log-source-respond) (lambda (&rest args) (push args sent)))
+                ((symbol-function 'yes-or-no-p) (lambda (&rest _) (push 'asked sent) t)))
+        (should-error (romacs-agent-log-allow-always) :type 'user-error)
+        (should-not sent)
+        (goto-char (romacs-agent-log-ask-start (seq-find (lambda (a) (equal (romacs-agent-log-ask-id a) "s"))
+                                                         romacs-agent-log--asks)))
+        (should (romacs-agent-menu--session-answer-p))
+        (romacs-agent-log-allow-always)
+        ;; The other, which takes one: sent for the session.
+        (should (equal (nth 3 (car sent)) '(:always t)))))))
+
 (ert-deftest romacs-agent-log-an-ask-said-late-keeps-its-place ()
   ;; Said where its turn ended: a reply streaming since goes on unbroken.
   (romacs-agent-log-tests--with

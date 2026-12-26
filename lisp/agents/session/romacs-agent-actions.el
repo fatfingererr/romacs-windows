@@ -205,6 +205,21 @@ its policy, or another machine's through its service."
     ;; its own client does.
     (when (and plan allow) (romacs-agent-set-plan session nil))))
 
+(defun romacs-agent--answer-scope (session request-id allow)
+  "The scope SESSION's answer ALLOW to REQUEST-ID takes effect at, as its
+note records it: its driver's word (`:answer-scope'), else \"session\" for
+an answer for the rest of the session and \"once\" for any other (this
+fork's: a harness's own scope, Codex's turn, is recorded as it is)."
+  (or (when-let* ((scope (romacs-agent--harness-get session :answer-scope)))
+        (funcall scope session request-id allow))
+      (if (and (consp allow) (plist-get allow :always)) "session" "once")))
+
+(defun romacs-agent--once-only-p (session request-id)
+  "Whether SESSION's waiting REQUEST-ID is one its harness allows once only
+\(its event's `:once-only'): it takes no answer for the session."
+  (when-let* ((request (gethash request-id (romacs-agent-approvals session))))
+    (plist-get (romacs-agent-request-event session request-id request) :once-only)))
+
 (defun romacs-agent--answer (session request-id allow message by)
   "Write SESSION's answer ALLOW (MESSAGE) to REQUEST-ID, BY's note first.
 A presented plan is allowed once: its ALLOW is t, no rule for the session."
@@ -214,7 +229,7 @@ A presented plan is allowed once: its ALLOW is t, no rule for the session."
                    "type" "answer" "request" request-id "by" (symbol-name (plist-get actor :kind))
                    "login" (or (plist-get actor :login) :null) "client" (or (plist-get actor :client) :null)
                    "decision" (if allow "allow" "deny")
-                   "scope" (if (and (consp allow) (plist-get allow :always)) "session" "once")
+                   "scope" (romacs-agent--answer-scope session request-id allow)
                    "reason" (or message :null)
                    "answers" (let ((object (romacs-mcp--object)))
                                (pcase-dolist (`(,question . ,answer) (and (consp allow) (plist-get allow :answers)))

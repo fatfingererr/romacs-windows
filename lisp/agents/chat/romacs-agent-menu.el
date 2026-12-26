@@ -448,6 +448,12 @@ it) is offered then."
            (when-let* ((summary (romacs-agent-log--summary)))
              (memq (romacs-agent-summary-user-wait-kind summary) '(approval question))))))
 
+(defun romacs-agent-menu--session-answer-p ()
+  "Whether what waits on the user here takes an answer for the session:
+something is asked, and the request an answer goes to is not one its
+harness allows once only (`romacs-agent-log--once-only-p')."
+  (and (romacs-agent-menu--asks-p) (not (romacs-agent-log--once-only-p))))
+
 (defun romacs-agent-chat-new ()
   "Start a new session, in this one's directory."
   (interactive nil romacs-agent-log-mode)
@@ -569,7 +575,7 @@ the session, the view."
   :description #'romacs-agent-menu--title
   :group ("Waits on you" :if #'romacs-agent-menu--waits-p)
   "y" ("Allow" romacs-agent-log-allow)
-  "!" ("Allow for this session" romacs-agent-log-allow-always :if #'romacs-agent-menu--asks-p)
+  "!" ("Allow for this session" romacs-agent-log-allow-always :if #'romacs-agent-menu--session-answer-p)
   "d" ("Deny" romacs-agent-log-deny :if #'romacs-agent-menu--asks-p)
   "j" ("Go to it" romacs-agent-log-next-ask :if #'romacs-agent-menu--asks-p)
   :group "Turn"
