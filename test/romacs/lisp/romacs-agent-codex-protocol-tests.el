@@ -44,6 +44,9 @@
   (let ((romacs-agent-approval-policy 'allow))
     (romacs-agent-codex-tests--with ()
       (romacs-agent-codex-tests--ready session)
+      ;; The run's own policy too: this fork answers under `allow' only when the editor's and the
+      ;; run's both are (`romacs-agent--policy'); a run its launching editor started under `allow'.
+      (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'allow))
       (let* (events (romacs-agent-event-functions (list (lambda (_ event) (push event events))))
              (method "mcpServer/elicitation/request"))
         (dolist (mode '("url" "openai/userVerification" "openai/form" "form"))
