@@ -34,7 +34,7 @@ and running on Windows itself, with no WSL, MSYS2 or Cygwin at run time.  This i
 
 ## Where it stands (0.3.0-win.alpha.1)
 
-**[0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1)**, the first
+**[0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1)**, the first
 Alpha, on upstream's v0.3.0, built with the hybrid C runtime: Microsoft's compiler runtime inside the programs, the Universal
 CRT Windows's own.  It is tested on Windows 11 only; the release notes name the builds.  Windows 10 and Windows 11 before 26H2
 are not tested.
@@ -55,7 +55,7 @@ are not tested.
 | World images, worker VMs, terminals that outlive the editor | TBD |
 | Network from Lisp (package archives, mail), the browser, PDF | TBD |
 
-Known limitations: [the release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1).
+Known limitations: [the release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1).
 
 ## Comparison with similar programs on Windows
 
@@ -134,7 +134,7 @@ figures.
 
 Download the portable zip from the
 [download page](https://fatfingererr.github.io/romacs-windows/) or the
-[release](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1), check it, extract it
+[release](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1), check it, extract it
 anywhere, and open `romacs.cmd`.  Nothing is installed, and no administrator rights are needed.  Leave the console window that
 opens with it alone: Ctrl-C and Ctrl-Break there end neither Romacs nor the programs it started, and closing it ends Romacs without
 asking about unsaved buffers, keeping their text for its next start if it ends within the few seconds Windows gives it; quit with
