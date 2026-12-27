@@ -12,9 +12,9 @@ Romacs is a Lisp machine in Rust, with Emacs Lisp as its runtime. These are the 
 
 | File | What | Size |
 | --- | --- | --- |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Portable program for Windows x64: extract and run, nothing installed | 52.9 MiB |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | The build's commit, tree and program sums, as inside the zip | 3.8 KiB |
-| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS) | SHA-256 of the zip, its BUILD-INFO and the source | 331 bytes |
+| [romacs-0.3.0-win.alpha.1-x86_64.zip](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64.zip) | Portable program for Windows x64: extract and run, nothing installed | 52.8 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64.BUILD-INFO.txt) | The build's commit, tree and program sums, as inside the zip | 3.8 KiB |
+| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS) | SHA-256 of the zip, its BUILD-INFO and the source | 315 bytes |
 | [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS.sig) | Its SSH signature | 294 bytes |
 | [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | The signing key, for `ssh-keygen` | 122 bytes |
 | [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | The complete corresponding source, every Rust package included | 170.4 MiB |

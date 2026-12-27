@@ -4,8 +4,8 @@ Romacs for Windows 的每次发布都在同一个标签下发布六个文件。�
 
 | 文件 | 作用 |
 | --- | --- |
-| `romacs-VERSION-x86_64-windows.zip` | Windows x64 便携程序。解压到单独的文件夹，在那里启动 `romacs.cmd`。不安装任何东西。 |
-| `romacs-VERSION-x86_64-windows.BUILD-INFO.txt` | 构建的身份：源码 commit 与 tree、编译器、C 运行库、每个程序的大小与 SHA-256、源码压缩包的 SHA-256，以及每个程序导入的 DLL。zip 内有同一个文件。 |
+| `romacs-VERSION-x86_64.zip` | Windows x64 便携程序。解压到单独的文件夹，在那里启动 `romacs.cmd`。不安装任何东西。 |
+| `romacs-VERSION-x86_64.BUILD-INFO.txt` | 构建的身份：源码 commit 与 tree、编译器、C 运行库、每个程序的大小与 SHA-256、源码压缩包的 SHA-256，以及每个程序导入的 DLL。zip 内有同一个文件。 |
 | `romacs-COMMIT12-source.tar.gz` | 完整的对应源码：commit 的 tree、构建链接的每个 Rust 包（已 vendor，可离线构建）以及构建脚本。 |
 | `SHA256SUMS` | zip、其 BUILD-INFO 与源码压缩包的 SHA-256。 |
 | `SHA256SUMS.sig` | 对 `SHA256SUMS` 的 SSH 签名（命名空间 `file`，principal 为 `romacs-windows-release`）。 |

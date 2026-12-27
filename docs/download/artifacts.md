@@ -4,8 +4,8 @@ Each release of Romacs for Windows publishes six files under one tag. Their name
 
 | Artifact | Role |
 | --- | --- |
-| `romacs-VERSION-x86_64-windows.zip` | The portable program for Windows x64. Extract it to a folder of its own and start `romacs.cmd` there. Nothing is installed. |
-| `romacs-VERSION-x86_64-windows.BUILD-INFO.txt` | The build's identity: source commit and tree, compiler, C runtime, each program's size and SHA-256, the source archive's SHA-256, and the DLLs each program imports. The same file is inside the zip. |
+| `romacs-VERSION-x86_64.zip` | The portable program for Windows x64. Extract it to a folder of its own and start `romacs.cmd` there. Nothing is installed. |
+| `romacs-VERSION-x86_64.BUILD-INFO.txt` | The build's identity: source commit and tree, compiler, C runtime, each program's size and SHA-256, the source archive's SHA-256, and the DLLs each program imports. The same file is inside the zip. |
 | `romacs-COMMIT12-source.tar.gz` | The complete corresponding source: the commit's tree, every Rust package the build links (vendored, so it builds offline) and the build scripts. |
 | `SHA256SUMS` | SHA-256 of the zip, its BUILD-INFO and the source archive. |
 | `SHA256SUMS.sig` | An SSH signature over `SHA256SUMS` (namespace `file`, principal `romacs-windows-release`). |

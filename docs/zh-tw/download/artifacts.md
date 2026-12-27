@@ -4,8 +4,8 @@ Romacs for Windows 的每次發行都在同一個標籤下發布六個檔案。�
 
 | 檔案 | 用途 |
 | --- | --- |
-| `romacs-VERSION-x86_64-windows.zip` | Windows x64 可攜式程式。解壓縮到獨立的資料夾，在那裡啟動 `romacs.cmd`。不安裝任何東西。 |
-| `romacs-VERSION-x86_64-windows.BUILD-INFO.txt` | 建置的身分：原始碼 commit 與 tree、編譯器、C 執行階段、每個程式的大小與 SHA-256、原始碼壓縮檔的 SHA-256，以及每個程式匯入的 DLL。zip 內有同一個檔案。 |
+| `romacs-VERSION-x86_64.zip` | Windows x64 可攜式程式。解壓縮到獨立的資料夾，在那裡啟動 `romacs.cmd`。不安裝任何東西。 |
+| `romacs-VERSION-x86_64.BUILD-INFO.txt` | 建置的身分：原始碼 commit 與 tree、編譯器、C 執行階段、每個程式的大小與 SHA-256、原始碼壓縮檔的 SHA-256，以及每個程式匯入的 DLL。zip 內有同一個檔案。 |
 | `romacs-COMMIT12-source.tar.gz` | 完整的對應原始碼：commit 的 tree、建置所連結的每個 Rust 套件（已 vendor，可離線建置）以及建置指令碼。 |
 | `SHA256SUMS` | zip、其 BUILD-INFO 與原始碼壓縮檔的 SHA-256。 |
 | `SHA256SUMS.sig` | 對 `SHA256SUMS` 的 SSH 簽章（命名空間 `file`，principal 為 `romacs-windows-release`）。 |

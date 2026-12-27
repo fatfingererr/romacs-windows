@@ -12,9 +12,9 @@ Romacs 是一台以 Rust 撰寫、以 Emacs Lisp 為執行環境的 Lisp 機器�
 
 | 檔案 | 說明 | 大小 |
 | --- | --- | --- |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Windows x64 可攜式程式：解壓縮即可執行，不安裝任何東西 | 52.9 MiB |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | 建置的 commit、tree 與各程式的雜湊值，與 zip 內的相同 | 3.8 KiB |
-| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS) | zip、其 BUILD-INFO 與原始碼的 SHA-256 | 331 位元組 |
+| [romacs-0.3.0-win.alpha.1-x86_64.zip](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64.zip) | Windows x64 可攜式程式：解壓縮即可執行，不安裝任何東西 | 52.8 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64.BUILD-INFO.txt) | 建置的 commit、tree 與各程式的雜湊值，與 zip 內的相同 | 3.8 KiB |
+| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS) | zip、其 BUILD-INFO 與原始碼的 SHA-256 | 315 位元組 |
 | [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS.sig) | 它的 SSH 簽章 | 294 位元組 |
 | [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | 簽章金鑰，供 `ssh-keygen` 使用 | 122 位元組 |
 | [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | 完整的對應原始碼，包含所有 Rust 套件 | 170.4 MiB |
