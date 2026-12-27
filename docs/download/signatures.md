@@ -45,13 +45,13 @@ If the file is not intact, the signature is bad, or the fingerprint differs, do 
 
   If Git was installed for you only, its folder is usually `%LOCALAPPDATA%\Programs\Git`: put that in place of `C:\Program Files\Git`.
 - Or run `ssh-keygen -Y verify -f romacs-windows-allowed-signers -I romacs-windows-release -n file -s SHA256SUMS.sig < SHA256SUMS` in WSL, or on another computer with OpenSSH 8.1 or later.
-- Or, with no tool, compare the three lines of `SHA256SUMS` with the ones in the message of the signed tag `windows/v0.3.0-win.alpha.1` on the fork's [tags page](https://github.com/fatfingererr/romacs-windows/tags), where GitHub shows it Verified. That relies on GitHub's check instead of your own.
+- Or, with no tool, compare the three lines of `SHA256SUMS` with the ones in the message of the signed tag `v0.3.0-win.alpha.1` on the fork's [tags page](https://github.com/fatfingererr/romacs-windows/tags), where GitHub shows it Verified. That relies on GitHub's check instead of your own.
 
 Adding the OpenSSH Client to Windows (Settings, System, Optional features) needs an administrator.
 
 ## Which source it came from
 
-`BUILD-INFO.txt` names the source commit and tree. They must be those of the signed tag `windows/v0.3.0-win.alpha.1`: commit `9df2f04a4c1c08be0ce1bb8b56826f7b3e26d865`, tree `253271256b53e620df7af9c7fdffb71692d1cfad`.
+`BUILD-INFO.txt` names the source commit and tree. They must be those of the signed tag `v0.3.0-win.alpha.1`: commit `9df2f04a4c1c08be0ce1bb8b56826f7b3e26d865`, tree `253271256b53e620df7af9c7fdffb71692d1cfad`.
 
 These checks do not prove that the programs were built from that source. The build is not bit-for-bit reproducible; the source and the build recipe are published so that anyone can rebuild and compare.
 

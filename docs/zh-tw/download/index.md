@@ -1,6 +1,6 @@
 # 下載與驗證
 
-**目前的 Alpha：0.3.0-win.alpha.1**，2026 年 12 月 27 日發布，以上游 Romacs `v0.3.0` 為基礎。[發行說明](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1)（英文）。
+**目前的 Alpha：0.3.0-win.alpha.1**，2026 年 12 月 27 日發布，以上游 Romacs `v0.3.0` 為基礎。[發行說明](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1)（英文）。
 
 Romacs 是一台以 Rust 撰寫、以 Emacs Lisp 為執行環境的 Lisp 機器。這裡提供的是 **Romacs for Windows** 的套件：一個友善的下游移植，逐版跟隨[上游 Romacs](https://github.com/romacs-org/romacs)，在 Windows 上原生執行。它不是 Romacs 的官方發行版。
 
@@ -12,12 +12,12 @@ Romacs 是一台以 Rust 撰寫、以 Emacs Lisp 為執行環境的 Lisp 機器�
 
 | 檔案 | 說明 | 大小 |
 | --- | --- | --- |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Windows x64 可攜式程式：解壓縮即可執行，不安裝任何東西 | 52.9 MiB |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | 建置的 commit、tree 與各程式的雜湊值，與 zip 內的相同 | 3.8 KiB |
-| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/SHA256SUMS) | zip、其 BUILD-INFO 與原始碼的 SHA-256 | 331 位元組 |
-| [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/SHA256SUMS.sig) | 它的 SSH 簽章 | 294 位元組 |
-| [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | 簽章金鑰，供 `ssh-keygen` 使用 | 122 位元組 |
-| [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | 完整的對應原始碼，包含所有 Rust 套件 | 170.4 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Windows x64 可攜式程式：解壓縮即可執行，不安裝任何東西 | 52.9 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | 建置的 commit、tree 與各程式的雜湊值，與 zip 內的相同 | 3.8 KiB |
+| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS) | zip、其 BUILD-INFO 與原始碼的 SHA-256 | 331 位元組 |
+| [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS.sig) | 它的 SSH 簽章 | 294 位元組 |
+| [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | 簽章金鑰，供 `ssh-keygen` 使用 | 122 位元組 |
+| [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | 完整的對應原始碼，包含所有 Rust 套件 | 170.4 MiB |
 
 這個 Alpha 沒有安裝程式。請只從本站或本 fork 的 [GitHub Releases](https://github.com/fatfingererr/romacs-windows/releases) 下載，執行前先[驗證檔案](/zh-tw/download/sha256)。
 
@@ -50,7 +50,7 @@ Romacs 是一台以 Rust 撰寫、以 Emacs Lisp 為執行環境的 Lisp 機器�
 | Lisp 的網路功能（套件庫、郵件）、瀏覽器、PDF、在網頁瀏覽器中開啟連結 | 尚未提供 |
 | 安裝程式、Authenticode 簽章 | 尚未提供 |
 
-[發行說明](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1)列出了已知限制。最常遇到的幾項：
+[發行說明](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1)列出了已知限制。最常遇到的幾項：
 
 - Windows 可能警告發行者不明（沒有 Authenticode）。
 - 關閉隨 Romacs 開啟的主控台視窗會結束 Romacs，且不會詢問未存檔的緩衝區：請用 `C-x C-c` 結束。
@@ -73,6 +73,6 @@ Romacs 是一台以 Rust 撰寫、以 Emacs Lisp 為執行環境的 Lisp 機器�
 
 | 版本 | 日期 | 上游 | 說明 |
 | --- | --- | --- | --- |
-| [0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1) | 2026-12-27 | v0.3.0 | 第一個 Alpha |
+| [0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1) | 2026-12-27 | v0.3.0 | 第一個 Alpha |
 
 版本號由上游版本號、`-win`、本移植自己的成熟度與序號組成。先前的 "preview" zip 從來不是公開發行版。上游自己的套件在其 [Releases](https://github.com/romacs-org/romacs/releases)。

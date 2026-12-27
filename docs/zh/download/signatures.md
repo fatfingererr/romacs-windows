@@ -45,13 +45,13 @@ Good "file" signature for romacs-windows-release with ED25519 key SHA256:1p7sp4N
 
   如果 Git 只为你一个用户安装，它的文件夹通常是 `%LOCALAPPDATA%\Programs\Git`：用它代替 `C:\Program Files\Git`。
 - 或者在 WSL 中，或在另一台装有 OpenSSH 8.1 或更新版本的电脑上，运行 `ssh-keygen -Y verify -f romacs-windows-allowed-signers -I romacs-windows-release -n file -s SHA256SUMS.sig < SHA256SUMS`。
-- 或者不用任何工具：把 `SHA256SUMS` 的三行与本 fork [标签页](https://github.com/fatfingererr/romacs-windows/tags)上签名标签 `windows/v0.3.0-win.alpha.1` 消息中的三行比对，GitHub 在那里把它标为 Verified。这依靠的是 GitHub 的检查，而不是你自己的。
+- 或者不用任何工具：把 `SHA256SUMS` 的三行与本 fork [标签页](https://github.com/fatfingererr/romacs-windows/tags)上签名标签 `v0.3.0-win.alpha.1` 消息中的三行比对，GitHub 在那里把它标为 Verified。这依靠的是 GitHub 的检查，而不是你自己的。
 
 在 Windows 中添加 OpenSSH 客户端（设置、系统、可选功能）需要管理员权限。
 
 ## 它来自哪份源码
 
-`BUILD-INFO.txt` 写明了源码的 commit 与 tree。它们必须与签名标签 `windows/v0.3.0-win.alpha.1` 的相同：commit `9df2f04a4c1c08be0ce1bb8b56826f7b3e26d865`，tree `253271256b53e620df7af9c7fdffb71692d1cfad`。
+`BUILD-INFO.txt` 写明了源码的 commit 与 tree。它们必须与签名标签 `v0.3.0-win.alpha.1` 的相同：commit `9df2f04a4c1c08be0ce1bb8b56826f7b3e26d865`，tree `253271256b53e620df7af9c7fdffb71692d1cfad`。
 
 这些检查不能证明程序确实由那份源码构建。构建并非逐位可重现；源码与构建方法都已公开，任何人都可以重新构建并比较。
 

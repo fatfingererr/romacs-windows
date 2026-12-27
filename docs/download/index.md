@@ -1,6 +1,6 @@
 # Download and Verification
 
-**Current Alpha: 0.3.0-win.alpha.1**, published 27 December 2026, built on upstream Romacs `v0.3.0`. [Release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1).
+**Current Alpha: 0.3.0-win.alpha.1**, published 27 December 2026, built on upstream Romacs `v0.3.0`. [Release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1).
 
 Romacs is a Lisp machine in Rust, with Emacs Lisp as its runtime. These are the packages of **Romacs for Windows**, a friendly downstream port that follows [upstream Romacs](https://github.com/romacs-org/romacs) release by release and runs natively on Windows. It is not an official Romacs release.
 
@@ -12,12 +12,12 @@ Romacs is a Lisp machine in Rust, with Emacs Lisp as its runtime. These are the 
 
 | File | What | Size |
 | --- | --- | --- |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Portable program for Windows x64: extract and run, nothing installed | 52.9 MiB |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | The build's commit, tree and program sums, as inside the zip | 3.8 KiB |
-| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/SHA256SUMS) | SHA-256 of the zip, its BUILD-INFO and the source | 331 bytes |
-| [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/SHA256SUMS.sig) | Its SSH signature | 294 bytes |
-| [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | The signing key, for `ssh-keygen` | 122 bytes |
-| [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | The complete corresponding source, every Rust package included | 170.4 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Portable program for Windows x64: extract and run, nothing installed | 52.9 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | The build's commit, tree and program sums, as inside the zip | 3.8 KiB |
+| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS) | SHA-256 of the zip, its BUILD-INFO and the source | 331 bytes |
+| [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS.sig) | Its SSH signature | 294 bytes |
+| [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | The signing key, for `ssh-keygen` | 122 bytes |
+| [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | The complete corresponding source, every Rust package included | 170.4 MiB |
 
 There is no installer in this Alpha. Download only from this site or the fork's [GitHub Releases](https://github.com/fatfingererr/romacs-windows/releases), and [verify a file](/download/sha256) before you run it.
 
@@ -50,7 +50,7 @@ There is no installer in this Alpha. Download only from this site or the fork's 
 | Network from Lisp (package archives, mail), the browser, PDF, opening links in a web browser | not yet |
 | Installer, Authenticode signature | not yet |
 
-The [release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1) list the known limitations. The ones most people meet:
+The [release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1) list the known limitations. The ones most people meet:
 
 - Windows may warn of an unknown publisher (no Authenticode).
 - Closing the console window that opens with Romacs ends it without asking about unsaved buffers: quit with `C-x C-c`.
@@ -73,6 +73,6 @@ The [release notes](https://github.com/fatfingererr/romacs-windows/releases/tag/
 
 | Version | Date | Upstream | Notes |
 | --- | --- | --- | --- |
-| [0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1) | 2026-12-27 | v0.3.0 | First Alpha |
+| [0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1) | 2026-12-27 | v0.3.0 | First Alpha |
 
 A version is upstream's version, `-win`, then this port's own maturity and number. Earlier "preview" zips were never public releases. Upstream's own packages are in its [Releases](https://github.com/romacs-org/romacs/releases).

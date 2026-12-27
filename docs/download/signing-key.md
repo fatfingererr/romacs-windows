@@ -8,7 +8,7 @@ Releases of Romacs for Windows are signed with one SSH key. Compare the fingerpr
 | Fingerprint | `SHA256:1p7sp4NUDhF7aKdFRmo/kRXN20sylu1dOS1V3dFMIOY` |
 | Public key | `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPI+kBVtf7X34ZJatUQY2t1CRlVzZwEi26EBnqKI6X7j` |
 | Principal | `romacs-windows-release`, namespace `file` |
-| Also at | the fork's [README](https://github.com/fatfingererr/romacs-windows/blob/windows/v0.3.0-win.alpha.1/README.md) (in the signed release commit); GitHub's list of the maintainer's [SSH signing keys](https://api.github.com/users/fatfingererr/ssh_signing_keys), the key that signs the fork's commits and tags. Each release's notes repeat it, but they sit beside the downloads: compare with this page or the README |
+| Also at | the fork's [README](https://github.com/fatfingererr/romacs-windows/blob/v0.3.0-win.alpha.1/README.md) (in the signed release commit); GitHub's list of the maintainer's [SSH signing keys](https://api.github.com/users/fatfingererr/ssh_signing_keys), the key that signs the fork's commits and tags. Each release's notes repeat it, but they sit beside the downloads: compare with this page or the README |
 
 To make `romacs-windows-allowed-signers` from this page instead of downloading it, in PowerShell, in the download folder:
 

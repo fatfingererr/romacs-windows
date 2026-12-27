@@ -1,6 +1,6 @@
 # 下载与验证
 
-**当前 Alpha：0.3.0-win.alpha.1**，2026 年 12 月 27 日发布，基于上游 Romacs `v0.3.0`。[发行说明](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1)（英文）。
+**当前 Alpha：0.3.0-win.alpha.1**，2026 年 12 月 27 日发布，基于上游 Romacs `v0.3.0`。[发行说明](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1)（英文）。
 
 Romacs 是一台用 Rust 编写、以 Emacs Lisp 为运行时的 Lisp 机器。这里提供的是 **Romacs for Windows** 的程序包：一个友好的下游移植，逐个版本跟随[上游 Romacs](https://github.com/romacs-org/romacs)，在 Windows 上原生运行。它不是 Romacs 的官方发行版。
 
@@ -12,12 +12,12 @@ Romacs 是一台用 Rust 编写、以 Emacs Lisp 为运行时的 Lisp 机器。�
 
 | 文件 | 说明 | 大小 |
 | --- | --- | --- |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Windows x64 便携程序：解压即可运行，不安装任何东西 | 52.9 MiB |
-| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | 构建的 commit、tree 与各程序的校验和，与 zip 内的相同 | 3.8 KiB |
-| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/SHA256SUMS) | zip、其 BUILD-INFO 与源码的 SHA-256 | 331 字节 |
-| [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/SHA256SUMS.sig) | 它的 SSH 签名 | 294 字节 |
-| [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | 签名密钥，供 `ssh-keygen` 使用 | 122 字节 |
-| [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/windows/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | 完整的对应源码，包含所有 Rust 包 | 170.4 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64-windows.zip](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.zip) | Windows x64 便携程序：解压即可运行，不安装任何东西 | 52.9 MiB |
+| [romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-0.3.0-win.alpha.1-x86_64-windows.BUILD-INFO.txt) | 构建的 commit、tree 与各程序的校验和，与 zip 内的相同 | 3.8 KiB |
+| [SHA256SUMS](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS) | zip、其 BUILD-INFO 与源码的 SHA-256 | 331 字节 |
+| [SHA256SUMS.sig](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/SHA256SUMS.sig) | 它的 SSH 签名 | 294 字节 |
+| [romacs-windows-allowed-signers](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-windows-allowed-signers) | 签名密钥，供 `ssh-keygen` 使用 | 122 字节 |
+| [romacs-9df2f04a4c1c-source.tar.gz](https://github.com/fatfingererr/romacs-windows/releases/download/v0.3.0-win.alpha.1/romacs-9df2f04a4c1c-source.tar.gz) | 完整的对应源码，包含所有 Rust 包 | 170.4 MiB |
 
 这个 Alpha 没有安装程序。请只从本站或本 fork 的 [GitHub Releases](https://github.com/fatfingererr/romacs-windows/releases) 下载，运行前先[验证文件](/zh/download/sha256)。
 
@@ -50,7 +50,7 @@ Romacs 是一台用 Rust 编写、以 Emacs Lisp 为运行时的 Lisp 机器。�
 | Lisp 的网络功能（包仓库、邮件）、浏览器、PDF、在网页浏览器中打开链接 | 尚未提供 |
 | 安装程序、Authenticode 签名 | 尚未提供 |
 
-[发行说明](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1)列出了已知限制。最常遇到的几项：
+[发行说明](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1)列出了已知限制。最常遇到的几项：
 
 - Windows 可能警告发布者未知（没有 Authenticode）。
 - 关闭随 Romacs 打开的控制台窗口会结束 Romacs，且不会询问未保存的缓冲区：请用 `C-x C-c` 退出。
@@ -73,6 +73,6 @@ Romacs 是一台用 Rust 编写、以 Emacs Lisp 为运行时的 Lisp 机器。�
 
 | 版本 | 日期 | 上游 | 说明 |
 | --- | --- | --- | --- |
-| [0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/windows/v0.3.0-win.alpha.1) | 2026-12-27 | v0.3.0 | 第一个 Alpha |
+| [0.3.0-win.alpha.1](https://github.com/fatfingererr/romacs-windows/releases/tag/v0.3.0-win.alpha.1) | 2026-12-27 | v0.3.0 | 第一个 Alpha |
 
 版本号由上游版本号、`-win`、本移植自己的成熟度与序号组成。之前的 "preview" zip 从来不是公开发行版。上游自己的程序包在其 [Releases](https://github.com/romacs-org/romacs/releases)。
