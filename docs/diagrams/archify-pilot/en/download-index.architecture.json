@@ -23,7 +23,7 @@
     {
       "id": "n1",
       "type": "database",
-      "label": "Installer or portable archive"
+      "label": "Portable zip"
     },
     {
       "id": "n2",
@@ -33,12 +33,12 @@
     {
       "id": "n3",
       "type": "security",
-      "label": "Detached signatures"
+      "label": "SHA256SUMS.sig (SSH signature)"
     },
     {
       "id": "n4",
       "type": "backend",
-      "label": "Public signing key"
+      "label": "Signing key (allowed-signers)"
     },
     {
       "id": "n5",

@@ -329,18 +329,18 @@
       "type": "architecture",
       "page": "download/index.md",
       "alt": {
-        "en": "Download and Verification. Architecture diagram with GitHub Release, Installer or portable archive, SHA256SUMS, Detached signatures, Public signing key, SHA-256 comparison, Signature verification, Full fingerprint comparison.",
-        "zh": "下载与验证。包含GitHub Release、安装程序或便携压缩包、SHA256SUMS、分离签名、公开签名密钥、SHA-256 比较、签名验证、完整指纹比较的架构图。",
-        "zh-tw": "下載與驗證。包含GitHub Release、安裝程式或可攜式壓縮檔、SHA256SUMS、分離式簽章、公開簽章金鑰、SHA-256 比對、簽章驗證、完整指紋比對的架構圖。"
+        "en": "Download and Verification. Architecture diagram with GitHub Release, Portable zip, SHA256SUMS, SHA256SUMS.sig (SSH signature), Signing key (allowed-signers), SHA-256 comparison, Signature verification, Full fingerprint comparison.",
+        "zh": "下载与验证。包含GitHub Release、便携 zip 压缩包、SHA256SUMS、SHA256SUMS.sig（SSH 签名）、签名密钥（allowed-signers）、SHA-256 比较、签名验证、完整指纹比较的架构图。",
+        "zh-tw": "下載與驗證。包含GitHub Release、可攜式 zip 壓縮檔、SHA256SUMS、SHA256SUMS.sig（SSH 簽章）、簽章金鑰（allowed-signers）、SHA-256 比對、簽章驗證、完整指紋比對的架構圖。"
       }
     },
     "download-release-checklist": {
       "type": "architecture",
       "page": "download/release-checklist.md",
       "alt": {
-        "en": "Release Checklist. Architecture diagram with Build artifacts, Test installed behavior, Sign artifacts and manifest, Publish one release tag, Verify from release downloads, Match documentation to assets.",
-        "zh": "发布检查清单。包含构建构件、测试安装后行为、签署构件与清单、发布一个发布标签、从发布下载验证、让文档匹配资产的架构图。",
-        "zh-tw": "發行檢查清單。包含建置成品、測試安裝後行為、簽署成品與清單、發佈單一發行標籤、從發行頁下載並驗證、讓文件與發行檔案一致的架構圖。"
+        "en": "Release Checklist. Architecture diagram with Build artifacts, Test the extracted package, Sign the manifest and the tag, Publish one release tag, Verify from release downloads, Match documentation to assets.",
+        "zh": "发布检查清单。包含构建构件、测试解压后的程序包、签署清单与标签、发布一个发布标签、从发布下载验证、让文档匹配资产的架构图。",
+        "zh-tw": "發行檢查清單。包含建置成品、測試解壓縮後的套件、簽署清單與標籤、發佈單一發行標籤、從發行頁下載並驗證、讓文件與發行檔案一致的架構圖。"
       }
     },
     "download-sha256": {
@@ -500,9 +500,9 @@
       "type": "architecture",
       "page": "porting/gui/distribution-boundary.md",
       "alt": {
-        "en": "Distribution Boundary. Architecture diagram with Native executable, Integrated editor behavior, Installer or portable archive, Checksum manifest, Detached signature, Immutable release artifact.",
-        "zh": "分发边界。包含原生可执行文件、集成编辑器行为、安装程序或便携压缩包、校验和清单、分离签名、不可变发布构件的架构图。",
-        "zh-tw": "發行邊界。包含原生可執行檔、整合編輯器行為、安裝程式或可攜式壓縮檔、總和檢查碼清單、分離式簽章、不可變發行成品的架構圖。"
+        "en": "Distribution Boundary. Architecture diagram with Native executable, Integrated editor behavior, Portable zip, Checksum manifest, Detached signature, Immutable release artifact.",
+        "zh": "分发边界。包含原生可执行文件、集成编辑器行为、便携 zip 压缩包、校验和清单、SHA256SUMS.sig（SSH 签名）、不可变发布构件的架构图。",
+        "zh-tw": "發行邊界。包含原生可執行檔、整合編輯器行為、可攜式 zip 壓縮檔、總和檢查碼清單、SHA256SUMS.sig（SSH 簽章）、不可變發行成品的架構圖。"
       }
     },
     "porting-gui-fonts-ime": {

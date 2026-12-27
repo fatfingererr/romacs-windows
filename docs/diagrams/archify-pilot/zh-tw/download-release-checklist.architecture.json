@@ -23,12 +23,12 @@
     {
       "id": "n1",
       "type": "backend",
-      "label": "測試安裝後行為"
+      "label": "測試解壓縮後的套件"
     },
     {
       "id": "n2",
       "type": "database",
-      "label": "簽署成品與清單"
+      "label": "簽署清單與標籤"
     },
     {
       "id": "n3",

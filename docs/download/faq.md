@@ -1,31 +1,45 @@
 # Download FAQ
 
-These answers distinguish the Windows downstream distribution from upstream Romacs and from source-only builds.
+These answers separate the Windows downstream distribution from upstream Romacs.
 
 <details>
-<summary>Is the Windows artifact an official upstream Romacs release?</summary>
+<summary>Is this an official Romacs release?</summary>
 
-No. It is a native downstream port. Upstream Romacs is developed at [romacs-org/romacs](https://github.com/romacs-org/romacs).
+No. It is a friendly downstream fork that brings Romacs to Windows natively and follows upstream's releases. Romacs itself is developed at [romacs-org/romacs](https://github.com/romacs-org/romacs).
 
 </details>
 
 <details>
-<summary>Which artifact should be selected?</summary>
+<summary>Which file do I download?</summary>
 
-Use the installer for a managed installation. Use the portable archive for an unpacked directory that does not require installation.
-
-</details>
-
-<details>
-<summary>Where are upstream artifacts published?</summary>
-
-Use the [upstream release index](https://github.com/romacs-org/romacs/releases) and the [upstream installation instructions](https://github.com/romacs-org/romacs#install).
+The zip: this Alpha has no installer. [Verify it](/download/sha256), extract it to a folder of its own and start `romacs.cmd` there. The package's `README.txt` says more.
 
 </details>
 
 <details>
-<summary>Where should a problem be reported?</summary>
+<summary>Windows warns before Romacs starts. Why?</summary>
 
-Use the [Windows repository issue tracker](https://github.com/fatfingererr/romacs-windows/issues) for Windows-specific behavior and the [upstream tracker](https://github.com/romacs-org/romacs/issues) for behavior shared with upstream.
+The programs carry no Authenticode signature, so Windows may show SmartScreen ("Windows protected your PC") or an "Open File - Security Warning". Verify the download first. Unblocking the zip before you extract it (its Properties, **Unblock**) avoids the file warning.
+
+</details>
+
+<details>
+<summary>Where is the Linux build?</summary>
+
+Upstream, in its [Releases](https://github.com/romacs-org/romacs/releases), with its [installation instructions](https://github.com/romacs-org/romacs#install).
+
+</details>
+
+<details>
+<summary>Where do I report a problem?</summary>
+
+For this Windows build: [the fork's issues](https://github.com/fatfingererr/romacs-windows/issues). Give your Windows version (`winver`), your graphics adapter, what you did, and the first lines of `BUILD-INFO.txt`. Do not attach settings, session journals or histories: they may hold private text. For anything that also happens on Linux: [upstream's issues](https://github.com/romacs-org/romacs/issues).
+
+</details>
+
+<details>
+<summary>How do I upgrade from a developer preview?</summary>
+
+Stop agent sessions, close Romacs, extract the new zip to a **new** folder, start it from there, then delete the old folder. Settings, history and sessions are in your user folder and stay.
 
 </details>

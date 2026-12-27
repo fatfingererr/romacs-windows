@@ -23,12 +23,12 @@
     {
       "id": "n1",
       "type": "backend",
-      "label": "Test installed behavior"
+      "label": "Test the extracted package"
     },
     {
       "id": "n2",
       "type": "database",
-      "label": "Sign artifacts and manifest"
+      "label": "Sign the manifest and the tag"
     },
     {
       "id": "n3",

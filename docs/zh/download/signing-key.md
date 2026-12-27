@@ -1,19 +1,23 @@
-# 签名密钥与指纹
+# 签名密钥
 
-公开密钥用于验证签名，完整主密钥指纹则确认下载的密钥确实是预期签名身份。
+Romacs for Windows 的发行版用同一把 SSH 密钥签名。请把 `ssh-keygen` 输出的指纹与本页上的指纹比对，而不是与随下载一起得到的文件比对。
 
-| 字段 | 验证作用 |
+| | |
 | --- | --- |
-| 密钥用户 ID | 与密钥关联的人类可读身份 |
-| 完整主密钥指纹 | 用于比较的精确密钥身份 |
-| `romacs-windows.asc` | 验证者导入的公开密钥 |
-| 各发布版本公布的指纹 | 用于比较的权威值 |
+| 类型 | ED25519（SSH） |
+| 指纹 | `SHA256:1p7sp4NUDhF7aKdFRmo/kRXN20sylu1dOS1V3dFMIOY` |
+| 公钥 | `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPI+kBVtf7X34ZJatUQY2t1CRlVzZwEi26EBnqKI6X7j` |
+| Principal | `romacs-windows-release`，命名空间 `file` |
+| 也列于 | 本 fork 的 [README](https://github.com/fatfingererr/romacs-windows/blob/windows/v0.3.0-win.alpha.1/README.md)（在已签名的发布 commit 中）；GitHub 上维护者的 [SSH 签名密钥列表](https://api.github.com/users/fatfingererr/ssh_signing_keys)，即为本 fork 的 commit 与标签签名的密钥。每个发行版的说明也会重复列出，但它们与下载文件放在一起：请与本页或 README 比对 |
 
-**指纹规则。**
+若要用本页的内容生成 `romacs-windows-allowed-signers`，而不是下载它，在下载文件夹的 PowerShell 中运行：
 
-- 比较完整指纹，而不是短密钥 ID 或后缀。
-- 从同一项目经过身份验证的发布渠道复制预期值。
-- 只可忽略空白格式；每个十六进制数字都必须匹配。
-- 除非经过独立验证，否则不同指纹应视为不同密钥。
+```powershell
+Set-Content romacs-windows-allowed-signers 'romacs-windows-release namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPI+kBVtf7X34ZJatUQY2t1CRlVzZwEi26EBnqKI6X7j'
+```
 
-**密钥处理。** 公开密钥应随发布与文档资产提供。私钥材料绝不能放入文档仓库或发布下载中。
+**规则。**
+
+- 比对完整的指纹，每一个字符，而不是其中一部分。
+- 指纹不同就是另一把密钥：不要运行它签名的东西。
+- 私钥永远不会出现在本站或发行版的下载文件中。

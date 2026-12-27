@@ -1,13 +1,14 @@
 # 发布检查清单
 
-当构件、验证数据、文档与安装后行为都描述同一版本时，发布才算完成。
+当一次发布的文件、签名、本站与程序本身都描述同一个版本时，这次发布才算完成。每次发布，维护者会：
 
-1. 把安装程序、便携压缩包、分离签名、`SHA256SUMS` 与 `SHA256SUMS.asc` 上传到同一个 GitHub 发布标签。
-2. 把公开密钥发布为 `docs/public/romacs-windows.asc`，不得包含私钥材料。
-3. 记录版本、日期、要求、构件 URL、大小、问题报告位置、密钥用户 ID 与完整指纹。
-4. 使用形式为 `https://github.com/fatfingererr/romacs-windows/releases/download/TAG/FILE` 的不可变发布 URL。
-5. 在干净 Windows 环境中验证安装程序与便携压缩包。
-6. 只使用已发布文件验证 SHA-256、分离签名与完整指纹。
-7. 检查文档文件名和命令与发布资产完全一致。
+1. 从已签名的发布 commit 只构建一次，并在 `BUILD-INFO.txt` 中记录 commit、tree 与各程序的校验和。
+2. 从同一个 commit 制作完整的对应源码压缩包，每个 Rust 包都已 vendor。
+3. 为 zip、其 BUILD-INFO 与源码写出 `SHA256SUMS`，并用发布密钥签名（`ssh-keygen -Y sign`，命名空间 `file`）。
+4. 用同一把密钥签署发布标签 `windows/vVERSION`；标签消息重复 commit、tree 与三个校验和。
+5. 发布前在 Windows 上测试 zip，并写明在哪些系统上测试过。
+6. 把六个文件上传到这个标签的 GitHub 发行版，再下载回来，检查校验和、签名与大小。
+7. 给出每个文件不可变的地址：`https://github.com/fatfingererr/romacs-windows/releases/download/TAG/FILE`。
+8. 检查本站的文件名、大小、命令与指纹与发行版一致。
 
 <ArchifyDiagram name="download-release-checklist" />

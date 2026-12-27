@@ -23,12 +23,12 @@
     {
       "id": "n1",
       "type": "backend",
-      "label": "测试安装后行为"
+      "label": "测试解压后的程序包"
     },
     {
       "id": "n2",
       "type": "database",
-      "label": "签署构件与清单"
+      "label": "签署清单与标签"
     },
     {
       "id": "n3",

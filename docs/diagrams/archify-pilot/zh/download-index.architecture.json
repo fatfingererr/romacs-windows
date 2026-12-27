@@ -23,7 +23,7 @@
     {
       "id": "n1",
       "type": "database",
-      "label": "安装程序或便携压缩包"
+      "label": "便携 zip 压缩包"
     },
     {
       "id": "n2",
@@ -33,12 +33,12 @@
     {
       "id": "n3",
       "type": "security",
-      "label": "分离签名"
+      "label": "SHA256SUMS.sig（SSH 签名）"
     },
     {
       "id": "n4",
       "type": "backend",
-      "label": "公开签名密钥"
+      "label": "签名密钥（allowed-signers）"
     },
     {
       "id": "n5",
